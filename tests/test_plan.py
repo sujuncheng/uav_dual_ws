@@ -1,0 +1,118 @@
+import copy
+import math
+from pathlib import Path
+import tempfile
+import unittest
+
+import rospkg
+import yaml
+
+from dual_mission.plan import load_plan, segment_distance, stages
+from precision_vision.model import load_yaml
+
+ROOT = Path(__file__).resolve().parents[1]
+MISSION = ROOT/"src/dual_mission/config/mission.yaml"
+PACKAGES = rospkg.RosPack()
+PRECISION = Path(PACKAGES.get_path("precision_bringup"))
+CTRL = Path(PACKAGES.get_path("uav_ctrl"))/"config/uav_ctrl.yaml"
+
+
+def plan(cfg=None):
+    if cfg is None:
+        return load_plan(MISSION, PRECISION, CTRL)
+    with tempfile.TemporaryDirectory() as tmp:
+        path = Path(tmp)/"mission.yaml"
+        path.write_text(yaml.safe_dump(cfg))
+        return load_plan(path, PRECISION, CTRL)
+
+
+class TestRoute(unittest.TestCase):
+    def test_vertical_then_exact_reverse(self):
+        _, routes, _ = plan()
+        for route in routes.values():
+            self.assertEqual(route.outbound[0][:2], (0., 0.))
+            self.assertEqual(route.inbound, tuple(reversed(route.outbound)))
+            self.assertEqual(route.outbound[-1], route.inbound[0])
+            self.assertEqual(stages(route).count("RELEASE"), 1)
+            self.assertEqual(stages(route)[-4:], ["BACK_1", "ACQUIRE", "VISUAL_LAND", "COMPLETE"])
+
+    def test_rotated_outlet_compensated_once(self):
+        cfg = load_yaml(MISSION)
+        cfg["uav1"]["target"][3] = 90
+        route = plan(cfg)[1]["uav1"]
+        x, y = route.outbound[-1][:2]
+        dx, dy = route.vehicle["servo"]["position_flu_m"][:2]
+        self.assertAlmostEqual(x-dy, cfg["uav1"]["target"][0])
+        self.assertAlmostEqual(y+dx, cfg["uav1"]["target"][1])
+        self.assertEqual(route.inbound[0], route.outbound[-1])
+
+    def test_reject_bad_numbers_and_out_of_fence(self):
+        for key, value in [("hold_s", True), ("open_s", 0), ("relaunch_delay_s", -1),
+                           ("ground_xy_m", math.nan), ("min_separation_m", math.inf)]:
+            with self.subTest(key=key):
+                cfg = load_yaml(MISSION)
+                cfg[key] = value
+                with self.assertRaises(ValueError):
+                    plan(cfg)
+        for target in ([11., 0., 1., 0.], [0, 0, 0., 0], [0., 0., 1.2], [0, False, 1., 0.]):
+            cfg = load_yaml(MISSION)
+            cfg["uav2"]["target"] = target
+            with self.assertRaises(ValueError):
+                plan(cfg)
+
+    def test_independent_actuators(self):
+        cfg = load_yaml(MISSION)
+        cfg["uav2"]["servo"].update(channel=2, idle_deg=[50, 60, 90], open_deg=10,
+                                    position_flu_m=[.05, 0., -.10])
+        cfg["uav2"]["camera_position_flu_m"][0] = .09
+        _, routes, _ = plan(cfg)
+        from precision_mission.config import servo_angles
+        self.assertEqual(servo_angles(routes["uav2"].vehicle["servo"], True), [50, 60, 10])
+        self.assertEqual(servo_angles(routes["uav1"].vehicle["servo"], True), [0, 90, 90])
+        self.assertAlmostEqual(routes["uav2"].outbound[-1][0], 2.65)
+        self.assertEqual(routes["uav2"].vehicle["camera"]["position_flu_m"][0], .09)
+        self.assertNotIn("simulation", routes["uav2"].vehicle)
+
+    def test_reject_bad_actuator_and_unusable_optics(self):
+        for key, value in [("channel", 3), ("closed_deg", 0), ("open_deg", -1),
+                           ("idle_deg", [0, 1]), ("ack_timeout_s", False)]:
+            cfg = load_yaml(MISSION)
+            cfg["uav2"]["servo"][key] = value
+            with self.assertRaises(ValueError):
+                plan(cfg)
+        cfg = load_yaml(MISSION)
+        cfg["uav1"]["camera_position_flu_m"] = [.65, 0, 0]
+        with self.assertRaisesRegex(ValueError, "FOV"):
+            plan(cfg)
+
+    def test_mismatched_lengths(self):
+        cfg = load_yaml(MISSION)
+        cfg["uav2"]["waypoints"].pop()
+        with self.assertRaisesRegex(ValueError, "same number"):
+            plan(cfg)
+
+    def test_crossed_and_too_close(self):
+        cfg = load_yaml(MISSION)
+        for i, n in enumerate(("uav1", "uav2")):
+            cfg[n]["waypoints"][1] = [1., -3.+6.*i, 1., 0]
+        with self.assertRaisesRegex(ValueError, "leg 1"):
+            plan(cfg)
+        cfg = load_yaml(MISSION)
+        cfg["uav2"]["origin_xy_m"] = [0., 0.]
+        with self.assertRaisesRegex(ValueError, "landing areas"):
+            plan(cfg)
+
+    def test_waiting_and_degenerate_legs(self):
+        self.assertEqual(segment_distance((0, 0), (2, 0), (0, 1), (0, 2)), 1.)
+        self.assertEqual(segment_distance((1, 1), (1, 1), (0, 0), (2, 0)), 1.)
+        self.assertEqual(segment_distance((0, 0), (2, 0), (1, 0), (3, 0)), 0.)
+        self.assertEqual(segment_distance((0, 0), (1, 1), (1, 0), (0, 1)), 0.)
+        self.assertAlmostEqual(segment_distance((0, 0), (0, 0), (1, 1), (1, 1)), math.sqrt(2))
+
+    def test_plan_cannot_hide_extra_fields(self):
+        for path in ("uav1", None):
+            cfg = copy.deepcopy(load_yaml(MISSION))
+            dest = cfg[path] if path else cfg
+            dest["targte"] = [1, 2]
+            with self.assertRaisesRegex(ValueError, "unexpected"):
+                plan(cfg)

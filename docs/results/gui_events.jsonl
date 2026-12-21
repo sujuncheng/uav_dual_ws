@@ -1,0 +1,67 @@
+{"t": 2.228, "step": 0, "stage": "PREPARE", "event": "BEGIN"}
+{"t": 4.712, "step": 0, "stage": "PREPARE", "event": "READY", "vehicle": "uav1", "goal": 0}
+{"t": 4.712, "step": 0, "stage": "PREPARE", "event": "READY", "vehicle": "uav2", "goal": 0}
+{"t": 4.888, "step": 1, "stage": "OFFBOARD_OUT", "event": "BEGIN", "execute_at": 4.888}
+{"t": 5.22, "step": 1, "stage": "OFFBOARD_OUT", "event": "READY", "vehicle": "uav2", "goal": 0}
+{"t": 5.22, "step": 1, "stage": "OFFBOARD_OUT", "event": "READY", "vehicle": "uav1", "goal": 0}
+{"t": 5.396, "step": 2, "stage": "SYNC_OUT", "event": "BEGIN", "execute_at": 5.846}
+{"t": 5.448, "step": 2, "stage": "SYNC_OUT", "event": "READY", "vehicle": "uav2", "goal": 0, "arm_at": 5.846}
+{"t": 5.448, "step": 2, "stage": "SYNC_OUT", "event": "READY", "vehicle": "uav1", "goal": 0, "arm_at": 5.846}
+{"t": 5.676, "step": 3, "stage": "ARM_OUT", "event": "BEGIN", "execute_at": 5.846}
+{"t": 6.232, "step": 3, "stage": "ARM_OUT", "event": "READY", "vehicle": "uav1", "goal": 0}
+{"t": 6.232, "step": 3, "stage": "ARM_OUT", "event": "READY", "vehicle": "uav2", "goal": 0}
+{"t": 6.408, "step": 4, "stage": "OUT_1", "event": "BEGIN", "execute_at": 6.408}
+{"t": 19.872, "step": 4, "stage": "OUT_1", "event": "READY", "vehicle": "uav1", "goal": 6424000000}
+{"t": 19.92, "step": 4, "stage": "OUT_1", "event": "READY", "vehicle": "uav2", "goal": 6424000000}
+{"t": 20.276, "step": 5, "stage": "OUT_2", "event": "BEGIN", "execute_at": 20.276}
+{"t": 24.98, "step": 5, "stage": "OUT_2", "event": "READY", "vehicle": "uav1", "goal": 20280000000}
+{"t": 26.476, "step": 5, "stage": "OUT_2", "event": "READY", "vehicle": "uav2", "goal": 20304000000}
+{"t": 26.832, "step": 6, "stage": "OUT_3", "event": "BEGIN", "execute_at": 26.832}
+{"t": 30.828, "step": 6, "stage": "OUT_3", "event": "READY", "vehicle": "uav2", "goal": 26836000000}
+{"t": 31.256, "step": 6, "stage": "OUT_3", "event": "READY", "vehicle": "uav1", "goal": 26852000000}
+{"t": 31.612, "step": 7, "stage": "OUT_4", "event": "BEGIN", "execute_at": 31.612}
+{"t": 36.16, "step": 7, "stage": "OUT_4", "event": "READY", "vehicle": "uav1", "goal": 31616000000}
+{"t": 36.416, "step": 7, "stage": "OUT_4", "event": "READY", "vehicle": "uav2", "goal": 31628000000}
+{"t": 36.768, "step": 8, "stage": "LAND_TARGET", "event": "BEGIN", "execute_at": 36.768}
+{"t": 43.24, "step": 8, "stage": "LAND_TARGET", "event": "READY", "vehicle": "uav2", "goal": 0}
+{"t": 43.264, "step": 8, "stage": "LAND_TARGET", "event": "READY", "vehicle": "uav1", "goal": 0}
+{"t": 43.772, "step": 9, "stage": "RELEASE", "event": "BEGIN", "execute_at": 43.772}
+{"t": 43.796, "step": 9, "stage": "RELEASE", "event": "READY", "vehicle": "uav2", "goal": 0}
+{"t": 43.82, "step": 9, "stage": "RELEASE", "event": "READY", "vehicle": "uav1", "goal": 0}
+{"t": 44.836, "step": 10, "stage": "CLOSE", "event": "BEGIN", "execute_at": 44.836}
+{"t": 44.86, "step": 10, "stage": "CLOSE", "event": "READY", "vehicle": "uav1", "goal": 0}
+{"t": 44.884, "step": 10, "stage": "CLOSE", "event": "READY", "vehicle": "uav2", "goal": 0}
+{"t": 45.064, "step": 11, "stage": "RESTART", "event": "BEGIN", "execute_at": 45.064}
+{"t": 46.832, "step": 11, "stage": "RESTART", "event": "READY", "vehicle": "uav1", "goal": 0}
+{"t": 46.884, "step": 11, "stage": "RESTART", "event": "READY", "vehicle": "uav2", "goal": 0}
+{"t": 47.064, "step": 12, "stage": "OFFBOARD_BACK", "event": "BEGIN", "execute_at": 47.064}
+{"t": 47.112, "step": 12, "stage": "OFFBOARD_BACK", "event": "READY", "vehicle": "uav1", "goal": 0}
+{"t": 47.112, "step": 12, "stage": "OFFBOARD_BACK", "event": "READY", "vehicle": "uav2", "goal": 0}
+{"t": 48.328, "step": 13, "stage": "SYNC_BACK", "event": "BEGIN", "execute_at": 48.82}
+{"t": 48.376, "step": 13, "stage": "SYNC_BACK", "event": "READY", "vehicle": "uav1", "goal": 0, "arm_at": 48.82}
+{"t": 48.38, "step": 13, "stage": "SYNC_BACK", "event": "READY", "vehicle": "uav2", "goal": 0, "arm_at": 48.82}
+{"t": 48.656, "step": 14, "stage": "ARM_BACK", "event": "BEGIN", "execute_at": 48.82}
+{"t": 49.26, "step": 14, "stage": "ARM_BACK", "event": "READY", "vehicle": "uav1", "goal": 0}
+{"t": 49.26, "step": 14, "stage": "ARM_BACK", "event": "READY", "vehicle": "uav2", "goal": 0}
+{"t": 49.44, "step": 15, "stage": "BACK_4", "event": "BEGIN", "execute_at": 49.44}
+{"t": 62.764, "step": 15, "stage": "BACK_4", "event": "READY", "vehicle": "uav2", "goal": 49448000000}
+{"t": 62.788, "step": 15, "stage": "BACK_4", "event": "READY", "vehicle": "uav1", "goal": 49444000000}
+{"t": 63.144, "step": 16, "stage": "BACK_3", "event": "BEGIN", "execute_at": 63.144}
+{"t": 67.776, "step": 16, "stage": "BACK_3", "event": "READY", "vehicle": "uav1", "goal": 63148000000}
+{"t": 68.204, "step": 16, "stage": "BACK_3", "event": "READY", "vehicle": "uav2", "goal": 63156000000}
+{"t": 68.56, "step": 17, "stage": "BACK_2", "event": "BEGIN", "execute_at": 68.56}
+{"t": 72.684, "step": 17, "stage": "BACK_2", "event": "READY", "vehicle": "uav2", "goal": 68572000000}
+{"t": 73.084, "step": 17, "stage": "BACK_2", "event": "READY", "vehicle": "uav1", "goal": 68580000000}
+{"t": 73.44, "step": 18, "stage": "BACK_1", "event": "BEGIN", "execute_at": 73.44}
+{"t": 78.1, "step": 18, "stage": "BACK_1", "event": "READY", "vehicle": "uav1", "goal": 73460000000}
+{"t": 79.564, "step": 18, "stage": "BACK_1", "event": "READY", "vehicle": "uav2", "goal": 73452000000}
+{"t": 79.924, "step": 19, "stage": "ACQUIRE", "event": "BEGIN", "execute_at": 79.924}
+{"t": 80.328, "step": 19, "stage": "ACQUIRE", "event": "READY", "vehicle": "uav1", "goal": 73460000000}
+{"t": 80.352, "step": 19, "stage": "ACQUIRE", "event": "READY", "vehicle": "uav2", "goal": 73452000000}
+{"t": 80.528, "step": 20, "stage": "VISUAL_LAND", "event": "BEGIN", "execute_at": 80.528}
+{"t": 96.276, "step": 20, "stage": "VISUAL_LAND", "event": "READY", "vehicle": "uav2", "goal": 0}
+{"t": 96.276, "step": 20, "stage": "VISUAL_LAND", "event": "READY", "vehicle": "uav1", "goal": 0}
+{"t": 96.452, "step": 21, "stage": "COMPLETE", "event": "BEGIN", "execute_at": 96.452}
+{"t": 96.48, "step": 21, "stage": "COMPLETE", "event": "READY", "vehicle": "uav1", "goal": 0}
+{"t": 96.504, "step": 21, "stage": "COMPLETE", "event": "READY", "vehicle": "uav2", "goal": 0}
+{"t": 96.684, "step": 21, "stage": "COMPLETE", "event": "DONE"}

@@ -1,0 +1,147 @@
+"""The leader only authorizes a transition while both live reports agree."""
+import math
+
+from .plan import NAMES, distance, stages
+
+
+class Abort(RuntimeError):
+    pass
+
+
+class Barrier:
+    def __init__(self, cfg, routes, run_id, now, wall):
+        self.cfg, self.routes, self.run_id = cfg, routes, run_id
+        self.steps = stages(routes[NAMES[0]])
+        self.step = 0
+        self.reports = {}
+        self.last_goals = {}
+        self.current_goals = {}
+        self.together = self.released = None
+        self.start_wall = self.last_clock_wall = wall
+        self.start = self.clock = self.execute_at = now
+
+    @property
+    def stage(self):
+        return self.steps[self.step]
+
+    def accept(self, name, report, now, wall):
+        if name not in NAMES or report.run_id != self.run_id or report.vehicle != name:
+            return False
+        if report.step < self.step:
+            return False
+        if report.step != self.step or report.stage != self.stage:
+            raise Abort("Unexpected %s step or stage" % name)
+        stamp = report.header.stamp.to_sec()
+        if not (0 < stamp and -0.05 <= now-stamp <= self.cfg["heartbeat_timeout_s"]):
+            return False
+        old = self.reports.get(name)
+        if old and stamp <= old[0]:
+            return False
+        if report.error:
+            raise Abort("%s %s: %s" % (name, self.stage, report.error))
+        if self.stage.startswith("SYNC_") and report.ready:
+            if abs(report.arm_at.to_sec()-self.execute_at) > 1.e-7:
+                raise Abort(name+" acknowledged a different arming time")
+        if self.stage.startswith(("OUT_", "BACK_")) and report.ready:
+            goal = report.goal_stamp.to_sec()
+            if not goal or goal <= self.last_goals.get(name, 0.) or goal > stamp+.05:
+                raise Abort("Arrival without a fresh goal stamp")
+            if self.current_goals.setdefault(name, goal) != goal:
+                raise Abort("Changed goal while at a waypoint barrier")
+        if not report.ready:
+            self.together = None
+        self.reports[name] = (stamp, wall, report)
+        return True
+
+    def _deadline(self):
+        cfg = self.cfg
+        if self.stage in ("PREPARE", "RESTART", "OFFBOARD_OUT", "OFFBOARD_BACK"):
+            return cfg["startup_timeout_s"] + (cfg["relaunch_delay_s"] if self.stage == "OFFBOARD_BACK" else 0.)
+        if self.stage in ("VISUAL_LAND", "ACQUIRE"):
+            return cfg["landing_timeout_s"] + 60
+        if self.stage == "LAND_TARGET":
+            return cfg["landing_timeout_s"] + cfg["post_disarm_delay_s"]
+        if self.stage in ("RELEASE", "CLOSE"):
+            return 8 + cfg["open_s"]
+        if self.stage.startswith(("SYNC_", "ARM_", "COMPLETE")):
+            return 8
+        return cfg["waypoint_timeout_s"] + cfg["hold_s"]
+
+    def _hold_time(self):
+        if self.stage.startswith(("OUT_", "BACK_")):
+            return self.cfg["hold_s"]
+        if self.stage == "LAND_TARGET":
+            return self.cfg["post_disarm_delay_s"]
+        if self.stage == "RELEASE":
+            return self.cfg["open_s"]
+        if self.stage.startswith("SYNC_"):
+            return .10
+        return .16
+
+    def update(self, now, wall):
+        if now < self.clock or wall-self.last_clock_wall > 2.:
+            raise Abort("Lost or reversed simulation clock")
+        if now > self.clock:
+            self.last_clock_wall = wall
+            self.clock = now
+        if now-self.start > self._deadline() or wall-self.start_wall > 3*self._deadline()+5:
+            raise Abort(self.stage + " timed out")
+        limit = self.cfg["heartbeat_timeout_s"]
+        syncing = self.stage.startswith("SYNC_")
+        if syncing and now > self.execute_at-.10:
+            raise Abort("Missing joint arming confirmation in "+self.stage)
+        fresh = True
+        positions = []
+        for name in NAMES:
+            if name not in self.reports:
+                if self.step and wall-self.start_wall > limit:
+                    raise Abort(name + " did not enter " + self.stage)
+                fresh = False
+                continue
+            stamp, received, report = self.reports[name]
+            age = max(now-stamp, wall-received)
+            if age > limit:
+                raise Abort(name + " heartbeat expired in " + self.stage)
+            if report.pose_valid:
+                p = report.local_position
+                if not all(math.isfinite(x) for x in (p.x, p.y, p.z)):
+                    raise Abort("Invalid local pose")
+                positions.append(self.routes[name].field((p.x, p.y)))
+            else:
+                if self.stage != "PREPARE":
+                    raise Abort(name + " lost localization")
+                fresh = False
+            fresh = fresh and report.ready and age <= (.10 if syncing else .20)
+        if len(positions) == 2 and distance(*positions) < self.cfg["min_separation_m"]:
+            raise Abort("Aircraft below minimum horizontal separation")
+        if not fresh:
+            self.together = None
+            return False
+        if self.together is None:
+            self.together = now
+            if self.stage == "RELEASE":
+                self.released = now
+        if now-self.together < self._hold_time():
+            return False
+        # Propose the time in advance, so a normal handshake fits inside the configured delay.
+        if self.stage == "OFFBOARD_BACK" and now+.50 < self.released+self.cfg["relaunch_delay_s"]:
+            return False
+        if syncing and now < self.execute_at-.17:
+            return False
+        if self.stage == "COMPLETE":
+            return True
+        self.step += 1
+        self.start_wall = wall
+        self.start = now
+        if self.stage.startswith("SYNC_"):
+            self.execute_at = now+.45
+            if self.stage == "SYNC_BACK":
+                self.execute_at = max(self.execute_at, self.released+self.cfg["relaunch_delay_s"])
+        elif not syncing:
+            self.execute_at = now
+        # SYNC -> ARM keeps precisely the time acknowledged by both vehicles.
+        self.together = None
+        self.last_goals.update(self.current_goals)
+        self.current_goals.clear()
+        self.reports.clear()
+        return False

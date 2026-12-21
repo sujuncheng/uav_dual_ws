@@ -1,0 +1,110 @@
+[
+  {
+    "fault": "link_loss",
+    "stage": "OUT_2",
+    "reason": "uav2 did not enter OUT_2",
+    "vehicles": {
+      "uav1": {
+        "controller": "PAUSED",
+        "goals": 2,
+        "arm_requests": 1,
+        "last_armed": true,
+        "open_commands": 0,
+        "confirmed_opens": 0,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      },
+      "uav2": {
+        "controller": "PAUSED",
+        "goals": 2,
+        "arm_requests": 1,
+        "last_armed": true,
+        "open_commands": 0,
+        "confirmed_opens": 0,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      }
+    }
+  },
+  {
+    "fault": "no_ack",
+    "stage": "RELEASE",
+    "reason": "uav2 RELEASE: Servo ACK missing, outcome unknown. Will not resend.",
+    "vehicles": {
+      "uav1": {
+        "controller": "LANDED",
+        "goals": 4,
+        "arm_requests": 1,
+        "last_armed": false,
+        "open_commands": 1,
+        "confirmed_opens": 1,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      },
+      "uav2": {
+        "controller": "LANDED",
+        "goals": 4,
+        "arm_requests": 1,
+        "last_armed": false,
+        "open_commands": 1,
+        "confirmed_opens": 0,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      }
+    }
+  },
+  {
+    "fault": "no_sync",
+    "stage": "SYNC_BACK",
+    "reason": "Missing joint arming confirmation in SYNC_BACK",
+    "vehicles": {
+      "uav1": {
+        "controller": "WAIT_OFFBOARD",
+        "goals": 4,
+        "arm_requests": 1,
+        "last_armed": false,
+        "open_commands": 1,
+        "confirmed_opens": 1,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      },
+      "uav2": {
+        "controller": "WAIT_OFFBOARD",
+        "goals": 4,
+        "arm_requests": 1,
+        "last_armed": false,
+        "open_commands": 1,
+        "confirmed_opens": 1,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      }
+    }
+  },
+  {
+    "fault": "no_pad",
+    "stage": "ACQUIRE",
+    "reason": "uav2 ACQUIRE: No stable landing pad: invalid_target",
+    "vehicles": {
+      "uav1": {
+        "controller": "PAUSED",
+        "goals": 8,
+        "arm_requests": 2,
+        "last_armed": true,
+        "open_commands": 1,
+        "confirmed_opens": 1,
+        "valid_camera_frames": 121,
+        "visual_commands": 0
+      },
+      "uav2": {
+        "controller": "PAUSED",
+        "goals": 8,
+        "arm_requests": 2,
+        "last_armed": true,
+        "open_commands": 1,
+        "confirmed_opens": 1,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      }
+    }
+  }
+]

@@ -1,0 +1,31 @@
+<launch>
+  <arg name="run"/>
+  <arg name="name"/>
+  <arg name="index"/>
+  <group ns="$(arg name)">
+    <node name="sitl" pkg="px4" type="px4" output="screen" required="true"
+          args="$(find px4)/build/px4_sitl_default/etc -s etc/init.d-posix/rcS -i $(arg index) -w sitl_$(arg name) -d">
+      <env name="PX4_SIM_MODEL" value="gazebo-classic_iris_vision"/>
+    </node>
+    <remap from="/tf" to="tf"/>
+    <remap from="/tf_static" to="tf_static"/>
+    <include file="$(find mavros)/launch/px4.launch">
+      <arg name="gcs_url" value=""/>
+      <arg name="tgt_system" value="$(eval 1 + arg('index'))"/>
+      <arg name="tgt_component" value="1"/>
+      <arg name="fcu_url" value="$(eval 'udp://:%d@127.0.0.1:%d' % (14540+arg('index'),14580+arg('index')))"/>
+    </include>
+    <!-- The Gazebo lockstep PX4 instances already timestamp local poses in /clock time. -->
+    <param name="mavros/time/timesync_mode" value="PASSTHROUGH"/>
+    <node name="vision" pkg="precision_vision" type="vision_node.py" output="screen" required="true">
+      <param name="vehicle_file" value="$(arg run)/$(arg name).yaml"/>
+      <remap from="/usb_cam/image_raw" to="camera/rgb/image_raw"/>
+      <remap from="/usb_cam/camera_info" to="camera/rgb/camera_info"/>
+      <remap from="/precision/target" to="precision/target"/>
+      <remap from="/precision/phase" to="precision/phase"/>
+      <remap from="/precision/camera_ready" to="precision/camera_ready"/>
+      <remap from="/precision/enable_vision" to="precision/enable_vision"/>
+      <remap from="/precision/debug_image" to="precision/debug_image"/>
+    </node>
+  </group>
+</launch>

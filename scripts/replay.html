@@ -1,0 +1,251 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<title>双机协同飞行回放</title>
+<style>
+:root{color-scheme:light dark;--paper:#f4f6f8;--surface:#fff;--soft:#eff3f5;--line:#dbe2e8;
+ --ink:#192932;--muted:#526773;--one:#007c8b;--two:#bc5111;--active:#214457}
+@media(prefers-color-scheme:dark){:root{--paper:#10181d;--surface:#17232b;--soft:#1e303b;--line:#30404b;
+ --ink:#edf4f6;--muted:#abc0cb;--one:#4cdeeb;--two:#ffa56d;--active:#a3c9d7}}
+*{box-sizing:border-box}
+body{font:14px/1.55 system-ui,"Microsoft YaHei",sans-serif;background:var(--paper);color:var(--ink);
+ margin:0;font-variant-numeric:tabular-nums}
+main{width:min(1080px,96%);margin:clamp(10px,3vh,30px) auto}
+header,.row,.controls{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{margin-bottom:15px}
+h1,h2,p{margin:0}
+h1{font-size:clamp(20px,2.4vw,25px);font-weight:650}
+h2{font-size:18px;font-weight:600}
+small,.hint{color:var(--muted);font-size:13px}
+.content{display:grid;grid-template-columns:1.7fr 1fr;gap:14px}
+section,article{min-width:0;background:var(--surface);border-radius:16px;padding:18px}
+aside{display:grid;gap:12px;min-width:0;grid-template-rows:auto 1fr 1fr}
+canvas{display:block;width:100%}
+#plan{height:clamp(290px,44vh,410px)}
+#alt{height:96px}
+#fleet{display:contents}
+.tag{color:var(--ink);font-size:12px;background:var(--soft);border-radius:6px;padding:3px 8px}
+.metric{font-size:18px;font-weight:600}
+.legend{display:flex;align-items:center;gap:10px 20px;flex-wrap:wrap;justify-content:center}
+.legend span:before{content:"";display:inline-block;vertical-align:middle;width:20px;margin-right:7px;border-top:2px solid var(--muted)}
+.legend span:nth-child(1):before{border-top-style:dashed}
+.legend span:nth-child(3):before{width:9px;height:9px;border:2px solid var(--muted);border-radius:50%}
+.legend span:nth-child(4):before{width:10px;height:10px;border:2px solid var(--muted)}
+#stage{font-weight:650;font-size:20px}
+#detail{margin-top:7px;min-height:42px}
+.vehicle{display:flex;align-items:center;gap:8px}
+.dot{width:12px;height:12px;background:currentColor;border-radius:50%}
+article:last-child .dot{border-radius:3px}
+.info{display:grid;grid-template-columns:1fr auto;gap:4px;margin-top:12px}
+.info b{font-weight:500}
+.info span{text-align:right}
+.info b,footer{color:var(--muted)}
+footer{font-size:12px;padding:12px 4px}
+.timeline{margin-top:14px}
+.controls{justify-content:flex-start}
+button,select{font:inherit;color:var(--ink);background:var(--soft);border:0;padding:7px 12px;border-radius:9px;cursor:pointer}
+button:hover,select:hover{box-shadow:inset 0 0 0 1px var(--muted)}
+button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--one);outline-offset:3px}
+#play{color:var(--surface);background:var(--active);min-width:76px}
+#jumps{display:flex;gap:7px;flex-wrap:wrap;margin-left:auto}
+#jumps button{font-size:13px}
+input{margin:0 0 10px 20px;display:block;width:calc(100% - 20px);height:26px;accent-color:var(--active);cursor:ew-resize}
+output{font-size:16px;font-weight:600}
+@media(max-width:760px){.content{grid-template-columns:1fr}aside{grid-template-columns:1fr 1fr;grid-template-rows:auto auto}
+aside>section{grid-column:1/-1}#detail{min-height:0}#plan{height:300px}section,article{padding:13px}
+#jumps{margin:0}.info{grid-template-columns:1fr;gap:0}.info span{text-align:left;margin-bottom:3px}}
+@media(max-width:480px){#plan{height:240px}.legend{gap:8px;font-size:12px}h2,.metric{font-size:16px}
+aside{gap:8px}article{padding:10px}.info{font-size:13px}#jumps button{padding:6px 9px}#jumps{gap:6px}}
+@media(pointer:coarse){button,select,input{min-height:44px}}
+</style>
+</head>
+<body>
+<main>
+ <header><h1>双机协同飞行回放</h1><span class="hint">PX4 SITL　/　Gazebo 实测轨迹</span></header>
+ <div class="content">
+  <section>
+   <div class="row"><h2>场地俯视</h2><span class="hint">↑ 前 X　← 左 Y　·　单位 m</span></div>
+   <canvas id="plan" role="img" aria-label="双机实测飞行路径、目标投放点与起点着陆板"></canvas>
+   <div class="legend hint"><span>计划航线</span><span>已飞轨迹</span><span>投放点</span><span>着陆板</span></div>
+  </section>
+  <aside>
+   <section>
+    <div class="row"><h2 id="stage" aria-live="polite"></h2><span class="tag" id="code"></span></div>
+    <p class="hint" id="detail"></p>
+    <div class="row"><span>当前水平间距</span><b id="distance"></b></div>
+   </section>
+   <div id="fleet"></div>
+  </aside>
+ </div>
+ <section class="timeline">
+  <div class="row"><label for="time">飞控中心高度 · m</label><output id="readout" for="time"></output></div>
+  <canvas id="alt" role="img" aria-label="青色实线为 1 号机，橙色虚线为 2 号机的飞控中心高度"></canvas>
+  <input id="time" aria-label="仿真时刻" type="range" step=".001">
+  <div class="controls">
+   <button id="play">播放</button>
+   <select aria-label="回放速度" id="speed"><option value=".5">0.5 ×</option><option value="1">1 ×</option><option value="2" selected>2 ×</option><option value="4">4 ×</option></select>
+   <div id="jumps"></div>
+  </div>
+ </section>
+ <footer id="summary"></footer>
+</main>
+<script type="application/json" id="data">__FLIGHT_DATA__</script>
+<script>
+(()=>{
+"use strict";
+const $=id=>document.getElementById(id);
+const data=JSON.parse($('data').textContent), {gates,flights,samples}=data;
+const colors=['--one','--two'], start=samples[0][0], end=samples.at(-1)[0], time=$('time');
+const css=name=>getComputedStyle(document.documentElement).getPropertyValue(name).trim();
+const ready=stage=>gates.filter(e=>e[1]===stage&&e[2]==='READY').map(e=>e[0]);
+const begins=stage=>gates.find(e=>e[1]===stage&&e[2]==='BEGIN')[0];
+const arming=Math.max(...flights.map(f=>f.metrics.arm_request_s[1])), release=Math.max(...ready('RELEASE'));
+const phases={PREPARE:'起飞准备',PREPARE_OUT:'检查连接',INIT_CLOSED:'初始化舵机',OFFBOARD_OUT:'进入外部控制',
+ SYNC_OUT:'确认起飞时刻',SYNC_BACK:'确认返航时刻',ARM_OUT:'首次解锁',LAND_TARGET:'目标点降落',TARGET_LOCKED:'目标点已锁桨',RELEASE:'地面投放',CLOSE:'关闭投放口',
+ RESTART:'准备返航',PREPARE_BACK:'准备返航',OFFBOARD_BACK:'等待再次解锁',ARM_BACK:'再次解锁',
+ ACQUIRE:'识别着陆板',VERIFY_PAD:'校验着陆板',VISUAL_LAND:'视觉降落',ALIGN:'视觉对准',DESCEND:'跟踪下降',
+ HOLD_LOST:'失码悬停',HANDOFF:'移交飞控',LAND_HOME:'起点降落',HOME_LOCKED:'起点已锁桨',COMPLETE:'任务完成'};
+const label=s=>phases[s]||(s||'').replace('OUT_','去程 · 航点 ').replace('BACK_','返程 · 航点 ');
+const units=flights.map((f,i)=>{
+ const card=document.createElement('article'); $('fleet').append(card);
+ card.innerHTML='<div class="row"><h2 class="vehicle"><span class="dot"></span>'+(i+1)+' 号机</h2><span class="tag"></span></div>'+
+ '<div class="info"><b>飞行状态</b><span></span><b>当前高度</b><span></span><b>投放舵机</b><span></span><b>视觉校位</b><span></span></div>';
+ card.querySelector('h2').style.color='var('+colors[i]+')';
+ return [card.querySelector('.tag'),...card.querySelectorAll('.info span')];
+});
+const homeErr=flights.map(f=>(100*f.metrics.home_error_m).toFixed(2)).join(' / ');
+const skew=key=>Math.round(1000*Math.abs(flights[0].metrics[key][1]-flights[1].metrics[key][1]));
+$('summary').textContent='最小水平间距 '+data.closest.toFixed(2)+' m　·　返程解锁请求相差 '+skew('arm_request_s')+
+ ' ms　·　飞控确认相差 '+skew('armed_feedback_s')+' ms　·　离地相差 '+skew('liftoff_s')+' ms（高度超过 0.15 m）　·　最终距板心 '+homeErr+' cm';
+time.min=start; time.max=end;
+function ctxFor(id){
+ const el=$(id), w=el.clientWidth, h=el.clientHeight, ratio=window.devicePixelRatio||1;
+ if(el.width!==Math.floor(w*ratio)||el.height!==Math.floor(h*ratio)){
+  el.width=Math.floor(w*ratio);el.height=Math.floor(h*ratio);
+ }
+ const ctx=el.getContext('2d');ctx.setTransform(ratio,0,0,ratio,0,0);ctx.clearRect(0,0,w,h);
+ ctx.font='12px system-ui';ctx.textAlign='center';ctx.textBaseline='middle';
+ return [ctx,w,h];
+}
+function path(ctx,p,color,width=1,dash=[]){
+ ctx.strokeStyle=color;ctx.lineWidth=width;ctx.setLineDash(dash);ctx.beginPath();
+ p.forEach(([x,y],i)=>i?ctx.lineTo(x,y):ctx.moveTo(x,y));ctx.stroke();ctx.setLineDash([]);
+}
+function circle(ctx,x,y,r,color,width=0){
+ ctx.beginPath();ctx.arc(x,y,r,0,Math.PI*2);
+ if(width){ctx.strokeStyle=color;ctx.lineWidth=width;ctx.stroke()}
+ else {ctx.fillStyle=color;ctx.fill()}
+}
+const extent=flights.flatMap(f=>[...f.goals,f.pad,f.target]).concat(samples.flatMap(p=>[p.slice(1,3),p.slice(4,6)]));
+const limits=k=>[Math.min(...extent.map(p=>p[k]))-.45,Math.max(...extent.map(p=>p[k]))+.45];
+const [xMin,xMax]=limits(0),[yMin,yMax]=limits(1),top=Math.ceil(samples.reduce((m,p)=>Math.max(m,p[3],p[6]),0)*2+.1)/2;
+function drawPlan(index){
+ const [c,w,h]=ctxFor('plan'), scale=Math.min((w-22)/(yMax-yMin),(h-26)/(xMax-xMin));
+ const map=([x,y])=>[w/2+((yMax+yMin)/2-y)*scale,h/2+((xMax+xMin)/2-x)*scale];
+ const grid=css('--line'), muted=css('--muted'), surface=css('--surface');
+ const step=Math.max(1,Math.ceil(45/scale));
+ c.fillStyle=muted;
+ for(let x=Math.ceil(xMin/step)*step;x<=xMax;x+=step){
+  const y=map([x,0])[1];path(c,[[24,y],[w-8,y]],grid);c.fillText(x,11,y);
+ }
+ for(let y=Math.ceil(yMin/step)*step;y<=yMax;y+=step){
+  const x=map([0,y])[0];if(x<24||x>w-8)continue;
+  path(c,[[x,9],[x,h-20]],grid);c.fillText(y,x,h-8);
+ }
+ flights.forEach((f,i)=>{
+  const color=css(colors[i]), [px,py]=map(f.pad), [tx,ty]=map(f.target), k=1+i*3;
+  path(c,f.goals.map(map),color,1.7,[5,5]);
+  circle(c,tx,ty,11,color,1.8);circle(c,tx,ty,3,color);
+  c.strokeStyle=color;c.lineWidth=1.6;c.strokeRect(px-9,py-9,18,18);
+  c.fillStyle=color;c.fillRect(px-3,py-3,6,6);
+  for(const p of f.goals.slice(1,-1)){const [x,y]=map(p);circle(c,x,y,4,surface);circle(c,x,y,4,color,1.4)}
+  const points=samples.slice(0,index+1).map(p=>map([p[k],p[k+1]]));
+  path(c,points,color,2.5);
+  const [x,y]=points.at(-1);
+  c.globalAlpha=.13;circle(c,x,y,23,color);c.globalAlpha=1;
+  circle(c,x,y,13,surface);
+  if(i===0)circle(c,x,y,11,color);
+  else{c.fillStyle=color;c.fillRect(x-10,y-10,20,20)}
+  c.fillStyle=surface;c.font='bold 13px system-ui';c.fillText(i+1,x,y);
+ });
+}
+function drawAlt(t){
+ const [c,w,h]=ctxFor('alt'), x=v=>28+(w-36)*(v-start)/(end-start), y=v=>h-20-(h-34)*v/top;
+ const axis=css('--muted'),grid=css('--line');
+ c.fillStyle=axis;
+ for(let n=0;n<=top;n+=Math.max(.5,Math.floor(top/2))){
+  path(c,[[28,y(n)],[w-5,y(n)]],grid);c.fillText(n,12,y(n));
+ }
+ const step=Math.max(10,10*Math.ceil((end-start)*58/w/10));
+ for(let v=Math.ceil(start/step)*step;v<=end;v+=step){if(x(v)<w-15)c.fillText(v+'s',x(v),h-7)}
+ colors.forEach((name,i)=>path(c,samples.map(p=>[x(p[0]),y(p[i*3+3])]),css(name),i?2:1.8,i?[6,6]:[]));
+ path(c,[[x(t),3],[x(t),h-17]],css('--ink'),1.5);
+}
+function render(){
+ const t=Number(time.value);
+ let i=0;
+ while(i<samples.length-1&&samples[i+1][0]<=t)i++;
+ const row=samples[i];
+ $('readout').textContent=t.toFixed(3)+' / '+end.toFixed(3)+' s';
+ const previous=gates.filter(e=>e[0]<=t),stage=previous.filter(e=>e[2]==='BEGIN').at(-1)[1];
+ const atGoal=f=>previous.filter(e=>e[1]===stage&&e[3]===f).at(-1)?.[2]==='READY';
+ const waiting=[atGoal('uav1'),atGoal('uav2')];
+ const waypoint=/^(OUT|BACK)_/.test(stage);
+ if($('code').textContent!==stage){$('stage').textContent=label(stage);$('code').textContent=stage}
+ let detail='两机使用独立的飞控、定位与相机。';
+ if(waypoint){
+  const alone=waiting.indexOf(true);
+  detail=waiting.every(Boolean)?'两机均已到位，共同保持 '+data.hold+' 秒。':
+      alone>=0?(alone+1)+' 号机已到位，等待 '+(2-alone)+' 号机到达自己的航点。':'两机各自飞往本段终点，双机到齐后统一放行。';
+ }else if(stage==='LAND_TARGET')detail='等待两机着陆、锁桨并确认投放口位置。';
+ else if(['RELEASE','CLOSE','RESTART','OFFBOARD_BACK','SYNC_BACK','ARM_BACK'].includes(stage)){
+  detail=t<release?'等待两机确认舵机打开。':'两机均已确认投放，最短等待 '+data.delay+' 秒。'+
+   (t<arming?'已过 '+(t-release).toFixed(2)+' 秒。':'已发送返程解锁请求。');
+ }else if(stage==='ACQUIRE')detail='两路下视相机分别确认各自的 ArUco 着陆板。';
+ else if(stage==='VISUAL_LAND')detail='两机按各自的视觉偏差独立对准、下降并锁桨。';
+ else if(stage==='COMPLETE')detail='两机已落地锁桨，最终距板心 '+homeErr+' cm。';
+ $('detail').textContent=detail;
+ $('distance').textContent=Math.hypot(row[1]-row[4],row[2]-row[5]).toFixed(2)+' m';
+ flights.forEach((f,k)=>{
+  const state={};
+  for(const [ts,key,value] of f.states)if(ts<=t)state[key]=value;
+  const [phase,arm,z,servo,camera]=units[k];
+  phase.textContent=waypoint&&waiting[k]?'已到位':label(state.phase||stage);
+  arm.textContent=state.fcu?(state.fcu[1]?'已解锁':'已锁桨')+' · '+(state.ground===1?'在地面':state.ground===2?'空中':state.ground===3?'起飞中':state.ground===4?'降落中':'确认中'):'等待连接';
+  z.textContent=row[k*3+3].toFixed(3)+' m';
+  servo.textContent=state.servo?(state.servo[0]?'打开':'闭合')+' · '+state.servo[1]+'°':'待初始化';
+  camera.textContent=state.vision?'已开启':'已关闭';
+ });
+ drawPlan(i); drawAlt(t);
+}
+let frame=null, last=0;
+function pause(){
+ if(frame!==null)cancelAnimationFrame(frame);frame=null;$('play').textContent='播放';
+}
+function jump(t){pause();time.value=t;render()}
+function tick(ms){
+ const t=Number(time.value)+(ms-last)*Number($('speed').value)/1000;last=ms;time.value=t;render();
+ if(t>=end)pause();else frame=requestAnimationFrame(tick);
+}
+$('play').onclick=()=>{
+ if(frame!==null){pause();return}
+ if(Number(time.value)>=end)time.value=start;
+ last=performance.now();$('play').textContent='暂停';frame=requestAnimationFrame(tick);
+};
+time.oninput=()=>jump(time.value);
+const example=Math.min(...ready('OUT_2'));
+const stamps=[['起飞',start],['航点等待',example],['落地投放',release],['再次解锁',arming],
+ ['原路返回',begins('BACK_'+(flights[0].goals.length-1))],['视觉降落',begins('VISUAL_LAND')],['完成',end]];
+stamps.forEach(([title,t])=>{
+ const btn=document.createElement('button');btn.textContent=title;btn.onclick=()=>jump(t);$('jumps').append(btn);
+});
+window.addEventListener('resize',render);
+matchMedia('(prefers-color-scheme:dark)').addEventListener('change',render);
+jump(example);
+})();
+</script>
+</body>
+</html>

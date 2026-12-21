@@ -1,0 +1,20 @@
+{
+  "/uav1/camera/rgb/image_raw": [
+    "/uav1/vision",
+    "/rqt_gui_cpp_node_1195",
+    "/recorder"
+  ],
+  "/uav1/precision/debug_image": [
+    "/rqt_gui_cpp_node_1196",
+    "/recorder"
+  ],
+  "/uav2/camera/rgb/image_raw": [
+    "/uav2/vision",
+    "/rqt_gui_cpp_node_1197",
+    "/recorder"
+  ],
+  "/uav2/precision/debug_image": [
+    "/rqt_gui_cpp_node_1198",
+    "/recorder"
+  ]
+}

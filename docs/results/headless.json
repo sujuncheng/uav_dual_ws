@@ -1,0 +1,61 @@
+{
+  "minimum_separation_m": 2.7721262575542944,
+  "release_confirmed_s": 43.784,
+  "requested_wait_s": 5.0,
+  "vehicles": {
+    "uav1": {
+      "goals": 8,
+      "release_s": 43.756,
+      "wait_until_rearm_s": 5.000000000000007,
+      "arm_request_s": [
+        5.824000000000001,
+        48.784000000000006
+      ],
+      "armed_feedback_s": [
+        6.18,
+        49.18
+      ],
+      "liftoff_s": [
+        13.704,
+        56.724
+      ],
+      "delivery_error_m": 0.07561418517380147,
+      "home_error_m": 0.008941894296096918,
+      "camera_frames": 119,
+      "final_disarmed": true
+    },
+    "uav2": {
+      "goals": 8,
+      "release_s": 43.76,
+      "wait_until_rearm_s": 5.008000000000003,
+      "arm_request_s": [
+        5.828,
+        48.792
+      ],
+      "armed_feedback_s": [
+        6.172,
+        49.172
+      ],
+      "liftoff_s": [
+        13.704,
+        56.724
+      ],
+      "delivery_error_m": 0.07810664805077971,
+      "home_error_m": 0.015423168278059788,
+      "camera_frames": 108,
+      "final_disarmed": true
+    }
+  },
+  "arm_request_skew_s": [
+    0.0039999999999995595,
+    0.007999999999995566
+  ],
+  "armed_feedback_skew_s": [
+    0.008000000000000007,
+    0.008000000000002672
+  ],
+  "liftoff_skew_s": [
+    0.0,
+    0.0
+  ]
+}

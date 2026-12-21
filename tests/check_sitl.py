@@ -1,0 +1,170 @@
+#!/usr/bin/env python3
+"""Reconstruct the flight using a passive ROS observer and Gazebo truth, never leader success alone."""
+import csv
+import json
+import math
+from pathlib import Path
+import sys
+
+import cv2
+import rospkg
+from dual_mission.plan import distance, load_plan, NAMES, stages
+from precision_mission.config import servo_angles
+from precision_vision.detector import Detector
+from precision_vision.model import Board, Camera, load_yaml
+
+
+def load_lines(path):
+    return [json.loads(line) for line in path.read_text().splitlines()]
+
+
+def require(condition, reason):
+    if not condition:
+        raise RuntimeError("SITL validation failed: "+reason)
+
+
+def same_position(a, b):
+    return len(a) == len(b) and all(abs(x-y) < 1.e-6 for x, y in zip(a, b))
+
+
+def verify(run):
+    events = load_lines(run/"events.jsonl")
+    observed = load_lines(run/"observed.jsonl")
+    with (run/"trajectory.csv").open() as file:
+        trace = list(csv.DictReader(file))
+    field = json.loads((run/"field.json").read_text())
+    packages = rospkg.RosPack()
+    cfg, routes, _ = load_plan(run/"mission.yaml", packages.get_path("precision_bringup"),
+                               Path(packages.get_path("uav_ctrl"))/"config/uav_ctrl.yaml")
+    simulation = load_yaml(run/"simulation.yaml")
+    sequence = stages(routes["uav1"])
+    begins = [e for e in events if e["event"] == "BEGIN"]
+    require([e["stage"] for e in begins] == sequence and events[-1]["event"] == "DONE",
+            "unexpected stage sequence")
+    require(trace and all(e["event"] not in ("bad_command", "bad_image") for e in observed),
+            "missing truth, repeated command or crossed camera")
+    start = {e["stage"]: e["t"] for e in begins}
+    joints = {}
+    for index, stage in enumerate(sequence[:-1]):
+        ready = {}
+        for e in events:
+            if e["step"] != index:
+                continue
+            if e["event"] == "READY":
+                ready[e["vehicle"]] = e
+            if e["event"] == "WITHDRAW":
+                ready.pop(e["vehicle"], None)
+        require(set(ready) == set(NAMES), "premature transition after "+stage)
+        if stage.startswith(("OUT_", "BACK_")):
+            require(begins[index+1]["t"] >= max(v["t"] for v in ready.values())+cfg["hold_s"]-.01,
+                    "hold shortened at "+stage)
+        joints[stage] = ready
+    closest = min(math.hypot(float(r["x1"])-float(r["x2"]), float(r["y1"])-float(r["y2"])) for r in trace)
+    require(closest >= cfg["min_separation_m"], "minimum distance breached")
+    release_confirmed = max(v["t"] for v in joints["RELEASE"].values())
+    results = dict(minimum_separation_m=closest, release_confirmed_s=release_confirmed,
+                   requested_wait_s=cfg["relaunch_delay_s"], vehicles={})
+    for i, name in enumerate(NAMES, 1):
+        route = routes[name]
+        mine = [v for v in observed if v["name"] == name]
+
+        def records(key):
+            return [v for v in mine if v["event"] == key]
+
+        def phases(value):
+            return [v for v in records("phase") if v["value"] == value]
+
+        require(field[name]["system"] == i and field[name]["source"] == "/gazebo" and
+                field[name]["topic"] == "/"+name+"/camera/rgb/image_raw" and
+                field[name]["frame"] == name+"/camera_optical_frame", name+" camera namespace")
+        plan = route.outbound+route.inbound
+        points = records("goal")
+        require(len(points) == len(plan), "wrong waypoint count "+name)
+        require(len(set(p["id"] for p in points)) == len(points), "duplicate goal stamp")
+        reached = {p["value"]: p["t"] for p in records("reached")}
+        for order, goal, point in zip([s for s in sequence if s.startswith(("OUT_", "BACK_"))], plan, points):
+            stamp = point["id"]
+            require(stamp == joints[order][name]["goal"] and stamp in reached and
+                    start[order] <= point["t"] <= reached[stamp] <= joints[order][name]["t"]+.06,
+                    name+" wrong or missing arrival at "+order)
+            require(point["source"] == "/"+name+"/pilot" and same_position(point["xyz"], goal[:3])
+                    and abs(math.remainder(point["yaw"]-math.radians(goal[3]), math.tau)) < 1.e-6,
+                    name+" route mismatch at "+order)
+        servos = records("servo")
+        require(len(servos) == 3 and [s["opened"] for s in servos] == [False, True, False] and
+                all(s["ack"] and s["source"] == "/"+name+"/pilot" and
+                    s["command"][1:] == servo_angles(route.vehicle["servo"], s["opened"]) for s in servos),
+                name+" incorrect servo order/ack")
+        release = servos[1]
+        st = release["state"]
+        require(st["controller"] == "LANDED" and st["fcu"][:2] == [True, False] and st["ground"] == 1
+                and release["truth"][2] < .09, name+" release without grounded disarm")
+        require(release["t"] >= max(v["t"] for v in joints["LAND_TARGET"].values())+
+                cfg["post_disarm_delay_s"]-.01, "premature opening")
+        require(servos[2]["t"]-release["t"] >= cfg["open_s"]-.01, "premature close")
+        x, y, _, a = release["truth"]
+        dx, dy = route.vehicle["servo"]["position_flu_m"][:2]
+        outlet = (x+dx*math.cos(a)-dy*math.sin(a), y+dx*math.sin(a)+dy*math.cos(a))
+        delivery_error = distance(outlet, route.field(route.target))
+        require(delivery_error <= cfg["ground_xy_m"], name+" ground truth delivery error")
+        controllers = [v for v in records("controller") if v["value"] == "LANDED"]
+        flights = []
+        for state in records("fcu"):
+            if not flights or flights[-1][1] != state["value"][1]:
+                flights.append((state["t"], state["value"][1]))
+        require([v for t, v in flights] == [False, True, False, True, False] and len(controllers) == 2,
+                name+" expected two flights with two disarms")
+        require(flights[2][0] <= release["t"] < servos[2]["t"] < flights[3][0],
+                "actuator command outside the locked interval")
+        arm_out, arm_back = [e["value"]*1.e-9 for e in records("arm_request")]
+        for when, stage in zip((arm_out, arm_back), ("ARM_OUT", "ARM_BACK")):
+            scheduled = begins[sequence.index(stage)]["execute_at"]
+            offer = stage.replace("ARM_", "SYNC_")
+            require(scheduled == begins[sequence.index(offer)]["execute_at"] and
+                    all(abs(e["arm_at"]-scheduled) < 1.e-7 for e in joints[offer].values()),
+                    "joint arming time not acknowledged")
+            require(-.001 <= when-scheduled <= .10, "missed scheduled arm time")
+        require(arm_back >= release_confirmed+cfg["relaunch_delay_s"]-.01,
+                "relaunch delay not respected")
+        enable = [e for e in records("vision") if e["value"]]
+        require(len(enable) == 1 and enable[0]["t"] >= start["ACQUIRE"] and not records("vision")[-1]["value"],
+                name+" visual gate")
+        images, vel = records("image"), records("velocity")
+        require(len(images) >= 8 and images[0]["t"] >= start["ACQUIRE"] and vel and
+                vel[0]["t"] >= start["VISUAL_LAND"] and any(m["xyz"][2] < -.03 for m in vel) and
+                phases("HANDOFF") and phases("HOME_LOCKED"), name+" missing camera-guided descent")
+        detector = Detector(Board(**route.vehicle["board"]))
+        calibration = Camera.from_yaml(route.vehicle["camera"]["calibration_file"])
+        for stage in ("acquired", "low"):
+            raw = cv2.imread(str(run/(name+"_"+stage+"_raw.png")), cv2.IMREAD_GRAYSCALE)
+            debug = cv2.imread(str(run/(name+"_"+stage+"_debug.png")))
+            require(raw is not None and debug is not None and raw.shape == debug.shape[:2] and
+                    detector.detect(raw, calibration, allow_satellite=True).camera_m is not None,
+                    name+" invalid captured "+stage+" images")
+        final_xy = tuple(float(trace[-1][k+str(i)]) for k in "xy")
+        home_error = distance(final_xy, route.field(simulation[name]["pad_xy_m"]))
+        require(home_error < .08 and float(trace[-1]["z"+str(i)]) < .09 and records("ground")[-1]["value"] == 1,
+                name+" final landing")
+        lifts = [next(float(r["t"]) for r in trace if float(r["t"]) >= t and float(r["z"+str(i)]) > .15)
+                 for t in (arm_out, arm_back)]
+        results["vehicles"][name] = dict(goals=len(points), release_s=release["t"],
+                                         wait_until_rearm_s=arm_back-release_confirmed,
+                                         arm_request_s=[arm_out, arm_back],
+                                         armed_feedback_s=[flights[1][0], flights[3][0]],
+                                         liftoff_s=lifts, delivery_error_m=delivery_error, home_error_m=home_error,
+                                         camera_frames=len(images), final_disarmed=True)
+    a, b = results["vehicles"].values()
+    for key in ("arm_request_s", "armed_feedback_s", "liftoff_s"):
+        results[key[:-2]+"_skew_s"] = [abs(x-y) for x, y in zip(a[key], b[key])]
+    require(max(results["arm_request_skew_s"]) < .10, "arming request skew")
+    require(max(results["liftoff_skew_s"]) < .4, "liftoff skew")
+    return results
+
+
+if __name__ == "__main__":
+    folder = Path(sys.argv[1])
+    result = verify(folder)
+    (folder/"result.json").write_text(json.dumps(result, indent=2)+"\n")
+    print("[SITL] PASS   min distance %.3f m, relaunch skew %.0f ms, home errors %.1f / %.1f mm" %
+          (result["minimum_separation_m"], result["arm_request_skew_s"][1]*1000,
+           *(v["home_error_m"]*1000 for v in result["vehicles"].values())))

@@ -1,0 +1,44 @@
+{
+  "uav1": {
+    "topic": "/uav1/camera/rgb/image_raw",
+    "source": "/gazebo",
+    "frame": "uav1/camera_optical_frame",
+    "size": [
+      848,
+      480
+    ],
+    "K": [
+      454.6857718666893,
+      0.0,
+      424.5,
+      0.0,
+      454.6857718666893,
+      240.5,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "system": 1
+  },
+  "uav2": {
+    "topic": "/uav2/camera/rgb/image_raw",
+    "source": "/gazebo",
+    "frame": "uav2/camera_optical_frame",
+    "size": [
+      848,
+      480
+    ],
+    "K": [
+      454.6857718666893,
+      0.0,
+      424.5,
+      0.0,
+      454.6857718666893,
+      240.5,
+      0.0,
+      0.0,
+      1.0
+    ],
+    "system": 2
+  }
+}

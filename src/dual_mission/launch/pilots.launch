@@ -1,0 +1,10 @@
+<launch>
+  <arg name="fault" default="none"/>
+  <node name="recorder" pkg="dual_mission" type="recorder.py" output="screen" required="true">
+    <param name="fault" value="$(arg fault)"/>
+  </node>
+  <node name="pilot" ns="uav1" pkg="dual_mission" type="pilot.py" output="screen" required="true"/>
+  <node name="pilot" ns="uav2" pkg="dual_mission" type="pilot.py" output="screen" required="true">
+    <param name="fault" value="$(arg fault)"/>
+  </node>
+</launch>

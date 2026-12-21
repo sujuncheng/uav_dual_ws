@@ -1,0 +1,205 @@
+#!/usr/bin/env python3
+"""Generate two stock PX4 downward-looking aircraft, isolated ports and two textured pads."""
+import argparse
+from copy import deepcopy
+import math
+from pathlib import Path
+import shutil
+import xml.etree.ElementTree as ET
+
+import numpy as np
+import rospkg
+import yaml
+from dual_mission.plan import NAMES, load_plan
+from precision_mission.config import fields, vector
+from precision_vision.model import load_yaml, number
+
+
+def numbers(values):
+    return " ".join("%.12g" % v for v in values)
+
+
+def sdf(models, name):
+    source = (models / name / (name + ".sdf")).read_text()
+    return ET.fromstring(source[source.index("<sdf"):])
+
+
+def write(root, path):
+    ET.ElementTree(root).write(str(path), encoding="utf-8", xml_declaration=True)
+
+
+def variant(run, models, name, suffix, tree):
+    # Leave the inner model names intact. The stock joints reference iris::base_link.
+    key = name + "_" + suffix
+    dest = run / "models" / key
+    dest.mkdir(parents=True)
+    shutil.copyfile(models / name / "model.config", dest / "model.config")
+    write(tree, dest / (name + ".sdf"))
+    return "model://" + key
+
+
+COLORS = {"uav1": "0.00 0.70 0.80 1", "uav2": "1.00 0.39 0.035 1"}
+
+
+def paint(link, name, color, pose, size):
+    visual = ET.SubElement(link, "visual", name=name)
+    ET.SubElement(visual, "pose").text = numbers(pose)
+    ET.SubElement(visual, "cast_shadows").text = "false"
+    box = ET.SubElement(ET.SubElement(visual, "geometry"), "box")
+    ET.SubElement(box, "size").text = numbers(size)
+    material = ET.SubElement(visual, "material")
+    for tag in ("ambient", "diffuse"):
+        ET.SubElement(material, tag).text = color
+
+
+def route_paint(name, route):
+    """Visuals only, below the board and target textures. No collision or flight feedback."""
+    model = ET.Element("model", name=name+"_route")
+    ET.SubElement(model, "static").text = "true"
+    link = ET.SubElement(model, "link", name="path")
+    points = [route.field(p) for p in route.outbound]
+    for j, (a, b) in enumerate(zip(points, points[1:])):
+        dx, dy = b[0]-a[0], b[1]-a[1]
+        length = math.hypot(dx, dy)
+        count = max(1, math.ceil(length/.21))
+        if length > .01:
+            for k in range(count):
+                f = (k+.5)/count
+                paint(link, "leg_%d_%d" % (j, k), COLORS[name],
+                      (a[0]+f*dx, a[1]+f*dy, .0005, 0., 0., math.atan2(dy, dx)),
+                      (.57*length/count, .019, .0002))
+        if j:
+            paint(link, "turn_%d" % j, COLORS[name], (*a, .0007, 0., 0., math.pi/4), (.10, .10, .0001))
+    return model
+
+
+def validate_mount(models, name, camera, handoff):
+    """Check the optical axis and the ray to the pad at handoff against the stock Iris visual."""
+    # The binary STL is in metres, unscaled and coincident with base_link in the PX4 SDF.
+    mesh = models / "iris/meshes/iris.stl"
+    triangles = np.fromfile(mesh, dtype=[("normal", "<3f4"), ("vertices", "<9f4"),
+                                          ("attribute", "<u2")], offset=84)
+    if not len(triangles) or mesh.stat().st_size != 84 + triangles.nbytes:
+        raise ValueError("Expected the binary PX4 Iris mesh at %s" % mesh)
+    origin = np.array(camera["position_flu_m"])
+    faces = triangles["vertices"].reshape(-1, 3, 3).astype(float)
+    a, b, c = faces[faces[:, :, 2].min(axis=1) < origin[2]-.001].transpose(1, 0, 2)
+    # Two-sided Möller–Trumbore segment tests. The camera near plane is 1 mm below its origin.
+    edge1, edge2, delta = b-a, c-a, origin-a
+    q = np.cross(delta, edge1)
+    for xy in (origin[:2], (0., 0.)):
+        ray = np.array([*xy, -handoff])-origin
+        p = np.cross(ray, edge2)
+        det = (p*edge1).sum(axis=1)
+        with np.errstate(invalid="ignore", divide="ignore"):
+            u = (delta*p).sum(axis=1)/det
+            v = (q*ray).sum(axis=1)/det
+            depth = (q*edge2).sum(axis=1)/det
+            hits = ((np.abs(det) > 1.e-12) & (u >= 0.) & (v >= 0.) & (u+v <= 1.) &
+                    (-ray[2]*depth > .001) & (depth < 1.))
+        if hits.any():
+            raise ValueError("%s camera_position_flu_m %s 下视光路被 Iris 机身遮挡，"
+                             "请调整相机安装位置" % (name, list(origin)))
+
+
+def aircraft(run, models, name, index, route):
+    camera = route.vehicle["camera"]
+    iris = sdf(models, "iris")
+    paint(iris.find("model/link[@name='base_link']"), "team_color", COLORS[name],
+          (0, 0, .066, 0, 0, 0), (.13, .075, .008))
+    mavlink = iris.find("model/plugin[@name='mavlink_interface']")
+    if mavlink.findtext("use_tcp") != "1" or mavlink.findtext("serialEnabled") != "0":
+        raise ValueError("Only TCP SITL with the serial port disabled is supported")
+    for tag, base in (("mavlink_tcp_port", 4560), ("mavlink_udp_port", 14560),
+                      ("sdk_udp_port", 14540)):
+        mavlink.find(tag).text = str(base + index)
+
+    depth = sdf(models, "depth_camera")
+    sensor = depth.find("model/link/sensor[@type='depth']")
+    plugin = sensor.find("plugin[@filename='libgazebo_ros_openni_kinect.so']")
+    plugin.find("updateRate").text = "0"  # Only the sensor gates RGB and CameraInfo.
+    plugin.find("robotNamespace").text = "/" + name
+    plugin.find("frameName").text = camera["frame_id"]
+    sensor.find("update_rate").text = str(camera["fps"])
+    model = sdf(models, "iris_downward_depth_camera").find("model")
+    model.set("name", name)
+    model.find("include[uri='model://iris']/uri").text = variant(run, models, "iris", name, iris)
+    mount = model.find("include[uri='model://depth_camera']")
+    mount.find("uri").text = variant(run, models, "depth_camera", name, depth)
+    if any(camera["correction_rpy_deg"]):
+        raise ValueError("This field requires a vertical camera with the top of the image forward")
+    mount.find("pose").text = numbers([*camera["position_flu_m"], 0, math.pi/2, 0])
+    # PX4's external vision plugin reports displacement from this model's initial pose.
+    model.append(sdf(models, "iris_vision").find("model/plugin[@filename='libgazebo_vision_plugin.so']"))
+    ET.SubElement(model, "pose").text = numbers([*route.origin, .06, 0, 0, 0])
+    return model
+
+
+def prepare(run, models, mission, simulation, precision, controller, missing=""):
+    cfg, routes, landing = load_plan(mission, precision, controller)
+    sim = load_yaml(simulation)
+    fields(sim, "uav1 uav2", "simulation")
+    scene = ET.parse(precision / "worlds/precision_landing.world").getroot()
+    world = scene.find("world")
+    world.find("gui/camera/pose").text = "-5.6 0 5.1 0 0.600 0"
+    # Match the damped flat deck used in the team's inlet SITL rather than a rigid collision.
+    world.find("physics/ode/solver/iters").text = "40"
+    constraints = world.find("physics/ode/constraints")
+    constraints.clear()
+    ET.SubElement(constraints, "contact_surface_layer").text = "0.0001"
+    surface = world.find("model[@name='ground_plane']/link/collision/surface")
+    for mu in ("mu", "mu2"):
+        surface.find("friction/ode/"+mu).text = "1"
+    contact = ET.SubElement(ET.SubElement(surface, "contact"), "ode")
+    for key, value in (("kp", "12000"), ("kd", "135"), ("min_depth", "0.0001")):
+        ET.SubElement(contact, key).text = value
+    pad = world.find("include[name='precision_landing_pad']")
+    zone = world.find("model[@name='drop_zone']")
+    world.remove(pad)
+    world.remove(zone)
+    for index, name in enumerate(NAMES):
+        route = routes[name]
+        validate_mount(models, name, route.vehicle["camera"], landing["handoff_height_m"])
+        board = route.vehicle["board"]
+        if any(not math.isclose(board[k], v) for k, v in
+               (("outer_size_m", .70), ("marker_size_m", .07), ("pitch_m", .20))):
+            raise ValueError("Check 70 cm Gazebo board and nested marker dimensions")
+        fields(sim[name], "pad_xy_m pad_yaw_deg", name)
+        offset = vector(sim[name]["pad_xy_m"], "pad_xy_m", 2, 10)
+        yaw = number(sim[name]["pad_yaw_deg"], "pad_yaw_deg", -360, 360)
+        if math.hypot(*offset) >= landing["max_radius_m"] or landing["pad_z_m"] != 0.:
+            raise ValueError("Board outside the home acquisition area or nonzero field height")
+        if name != missing:
+            p = deepcopy(pad)
+            p.find("name").text = name + "_home"
+            p.find("pose").text = numbers([*route.field(offset), .004, 0, 0, math.radians(yaw)])
+            world.append(p)
+        drop = deepcopy(zone)
+        drop.set("name", name + "_target")
+        drop.find("pose").text = numbers([*route.field(route.target), 0, 0, 0, 0])
+        for visual in ("orange_ring", "spot"):
+            for tag in ("ambient", "diffuse"):
+                drop.find("link/visual[@name='%s']/material/%s" % (visual, tag)).text = COLORS[name]
+        world.append(drop)
+        world.append(route_paint(name, route))
+        world.append(aircraft(run, models, name, index, route))
+        (run / (name + ".yaml")).write_text(yaml.safe_dump(route.vehicle))
+    write(scene, run / "dual.world")
+    shutil.copyfile(mission, run / "mission.yaml")
+    shutil.copyfile(simulation, run / "simulation.yaml")
+    print("[field] 2 PX4 instances, 2 cameras, home pads:", 1 if missing else 2)
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    for arg in ("run", "models", "mission", "simulation"):
+        parser.add_argument(arg, type=Path)
+    parser.add_argument("--missing", choices=("", *NAMES), default="")
+    args = parser.parse_args()
+    packages = rospkg.RosPack()
+    try:
+        prepare(args.run, args.models, args.mission, args.simulation,
+                Path(packages.get_path("precision_bringup")),
+                Path(packages.get_path("uav_ctrl")) / "config/uav_ctrl.yaml", args.missing)
+    except (OSError, ValueError, yaml.YAMLError) as err:
+        parser.error(str(err))

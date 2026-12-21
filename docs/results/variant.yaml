@@ -1,0 +1,41 @@
+# 第二组仿真参数。两机均采用 3 个去程点，最后一点由 target 自动生成。
+uav1:
+  origin_xy_m: [0.0, 1.5]
+  waypoints:
+    - [0.0, 0.0, 1.3, 0]
+    - [0.9, 0.0, 1.3, 0]
+  target: [1.65, 0.17, 1.25, 18]
+  camera_position_flu_m: [0.108, 0.0, -0.01]
+  servo:
+    position_flu_m: [0.11, 0.045, -0.09]
+    channel: 0
+    idle_deg: [90, 90, 90]
+    closed_deg: 90
+    open_deg: 0
+    ack_timeout_s: 1.0
+
+uav2:
+  origin_xy_m: [0.0, -1.5]
+  waypoints:
+    - [0.0, 0.0, 1.3, 0]
+    - [1.5, 0.0, 1.3, 0]
+  target: [2.15, -0.14, 1.25, -26]
+  camera_position_flu_m: [0.108, 0.006, -0.012]
+  servo:
+    position_flu_m: [0.06, -0.03, -0.1]
+    channel: 2
+    idle_deg: [90, 80, 95]
+    closed_deg: 95
+    open_deg: 12
+    ack_timeout_s: 1.0
+
+hold_s: 0.48
+post_disarm_delay_s: 0.8
+relaunch_delay_s: 7.5
+open_s: 1.6
+ground_xy_m: 0.16
+min_separation_m: 1.5
+startup_timeout_s: 75
+waypoint_timeout_s: 45
+landing_timeout_s: 45
+heartbeat_timeout_s: 1.5

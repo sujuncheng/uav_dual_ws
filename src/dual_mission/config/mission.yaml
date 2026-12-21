@@ -1,0 +1,44 @@
+# 每机独立 map，原点是定位启动点，轴向固定为前 X、左 Y、上 Z。
+# waypoints 首行是本机起点上方，最后自动追加 target。两机的中间点数需相同。
+# [x, y, z, yaw_deg]。target 的 XY 指投放口，Z 是降落前的巡航高度。
+uav1:
+  origin_xy_m: [0.0, 1.50]       # 两机之间的相对布置，公共场地坐标
+  waypoints:
+    - [0.0, 0.0, 1.30, 0]
+    - [0.9, 0.0, 1.30, 0]
+    - [1.5, 0.4, 1.30, 15]
+  target: [2.40, 0.40, 1.30, 0]
+  camera_position_flu_m: [0.108, 0.0, -0.010]  # 前、左、上为正，镜头垂直朝下
+  servo:
+    position_flu_m: [0.11, 0.045, -0.09]       # 飞控到投放口
+    channel: 0                                # 从 0 开始的通道号
+    idle_deg: [90, 90, 90]                    # 非投放通道的保持角度
+    closed_deg: 90
+    open_deg: 0
+    ack_timeout_s: 1.0
+uav2:
+  origin_xy_m: [0.0, -1.50]
+  waypoints:
+    - [0.0, 0.0, 1.30, 0]
+    - [1.5, 0.0, 1.30, 0]
+    - [1.7, -0.5, 1.30, -15]
+  target: [2.70, -0.50, 1.30, 0]
+  camera_position_flu_m: [0.108, 0.0, -0.010]
+  servo:
+    position_flu_m: [0.11, 0.045, -0.09]
+    channel: 0
+    idle_deg: [90, 90, 90]
+    closed_deg: 90
+    open_deg: 0
+    ack_timeout_s: 1.0
+
+hold_s: 0.35                   # 同一航点两机都稳定后，需共同持续的时间
+post_disarm_delay_s: 0.50      # 两机已落地上锁后到打开投放口的最短时间
+relaunch_delay_s: 5.0          # 较晚一架收到打开回执后，至双机再次解锁的最短时间
+open_s: 1.0                    # 投放口保持打开，再闭合并核对回执
+ground_xy_m: 0.16              # 落地投放口与 target 的水平容差
+min_separation_m: 1.50         # 场地水平最小距离，预检查和任务中均生效
+startup_timeout_s: 75
+waypoint_timeout_s: 45
+landing_timeout_s: 45
+heartbeat_timeout_s: 1.5
