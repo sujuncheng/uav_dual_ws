@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<sdf version="1.6">
+  <model name="precision_landing_pad">
+    <static>true</static>
+    <link name="pad">
+      <!-- The existing ground provides collision. Keep the ink just above it. -->
+      <visual name="board">
+        <cast_shadows>false</cast_shadows>
+        <geometry>
+          <mesh>
+            <uri>model://precision_landing_pad/meshes/board.dae</uri>
+            <scale>0.70 0.70 1</scale>
+          </mesh>
+        </geometry>
+        <material>
+          <script>
+            <uri>model://precision_landing_pad/materials/scripts</uri>
+            <uri>model://precision_landing_pad/materials/textures</uri>
+            <name>UavPrecision/Board524</name>
+          </script>
+        </material>
+      </visual>
+    </link>
+  </model>
+</sdf>

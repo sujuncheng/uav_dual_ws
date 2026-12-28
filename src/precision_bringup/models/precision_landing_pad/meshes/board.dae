@@ -1,0 +1,47 @@
+<?xml version="1.0" encoding="utf-8"?>
+<COLLADA xmlns="http://www.collada.org/2005/11/COLLADASchema" version="1.4.1">
+  <asset>
+    <created>2026-12-21T00:00:00Z</created>
+    <modified>2026-12-21T00:00:00Z</modified>
+    <unit meter="1" name="meter"/>
+    <up_axis>Z_UP</up_axis>
+  </asset>
+  <!-- Keep the original 2316 x 1637 PNG unchanged. UVs select 1487.5 px
+       around (1149.5,820.5). The 1190 px black square spans one model unit.
+       Printed TL, BL, BR, TR follow the +Z surface counter-clockwise. -->
+  <library_geometries>
+    <geometry id="board" name="board">
+      <mesh>
+        <source id="vertices">
+          <float_array id="vertices-array" count="12">0.625 0.625 0 -0.625 0.625 0 -0.625 -0.625 0 0.625 -0.625 0</float_array>
+          <technique_common><accessor source="#vertices-array" count="4" stride="3">
+            <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+          </accessor></technique_common>
+        </source>
+        <source id="normals">
+          <float_array id="normals-array" count="3">0 0 1</float_array>
+          <technique_common><accessor source="#normals-array" count="1" stride="3">
+            <param name="X" type="float"/><param name="Y" type="float"/><param name="Z" type="float"/>
+          </accessor></technique_common>
+        </source>
+        <source id="texcoords">
+          <float_array id="texcoords-array" count="8">0.17519430 0.95311546 0.17519430 0.04444105 0.81746546 0.04444105 0.81746546 0.95311546</float_array>
+          <technique_common><accessor source="#texcoords-array" count="4" stride="2">
+            <param name="S" type="float"/><param name="T" type="float"/>
+          </accessor></technique_common>
+        </source>
+        <vertices id="positions"><input semantic="POSITION" source="#vertices"/></vertices>
+        <triangles count="2">
+          <input semantic="VERTEX" source="#positions" offset="0"/>
+          <input semantic="NORMAL" source="#normals" offset="1"/>
+          <input semantic="TEXCOORD" source="#texcoords" offset="2" set="0"/>
+          <p>0 0 0 1 0 1 2 0 2 0 0 0 2 0 2 3 0 3</p>
+        </triangles>
+      </mesh>
+    </geometry>
+  </library_geometries>
+  <library_visual_scenes><visual_scene id="Scene">
+    <node id="board-node"><instance_geometry url="#board"/></node>
+  </visual_scene></library_visual_scenes>
+  <scene><instance_visual_scene url="#Scene"/></scene>
+</COLLADA>

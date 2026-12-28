@@ -1,0 +1,28 @@
+# 仅供 Gazebo Classic 仿真。相机与 PX4 iris_downward_depth_camera 模型对应。
+environment: sim
+board:
+  # 原始纹理的比例固定。改变外层尺寸时，小码和中心距需按 1/10 与 2/7 同比调整。
+  marker_size_m: 0.070        # 小码黑色外边长
+  pitch_m: 0.200              # 中心小码到任一外围小码的中心距
+  outer_size_m: 0.700         # 524 的黑色外边长，不含外侧细框和白边
+  min_side_px: 13
+  max_reprojection_px: 3.0
+camera:
+  frame_id: camera_link      # OpenNI 插件的光学图像帧名
+  position_flu_m: [0.108, 0.0, -0.010]
+  correction_rpy_deg: [0, 0, 0]  # 相对正下视，图上方朝机头，绕机体轴的安装修正
+  calibration_file: sim_camera.yaml
+  fps: 10                    # PX4 原版 depth_camera 的运行频率
+  device: simulated
+servo:
+  position_flu_m: [0.11, 0.045, -0.09]   # 飞控原点到投放口
+  channel: 0                 # 从 0 开始。其余通道每次都按 idle_deg 写入
+  idle_deg: [90, 90, 90]     # 与 3 路或 6 路固件一致
+  closed_deg: 90
+  open_deg: 0
+  ack_timeout_s: 1.0
+  port: simulated
+  baud: 57600
+simulation:
+  pad_xy_m: [0.22, -0.14]    # 独立于航点，故意与最后一点错开
+  pad_yaw_deg: 24

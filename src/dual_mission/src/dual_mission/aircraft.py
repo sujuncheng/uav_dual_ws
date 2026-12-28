@@ -102,48 +102,14 @@ def call_once(service, kind, args, guard, before_send=None):
     return result[0]
 
 
-class Aircraft(Link):
+class GroundLink(Link):
     def __init__(self, sync, ctrl, route, cfg):
         self.sync, self.ctrl, self.route, self.cfg = sync, ctrl, route, cfg
-        self.ns = "/"+sync.name+"/"
         self.monitor_ground = False
         self.ground_fault = None
-        self.arm_time = rospy.Publisher(self.ns+"arm_sent_at", Time, queue_size=1)
-        super().__init__("sim", route.vehicle["servo"])
+        super().__init__(route.vehicle["environment"], route.vehicle["servo"])
         self.subscribe("/mavros/extended_state", ExtendedState, self._extended)
         self.sync.link = self
-
-    def verify(self):
-        params = rospy.get_param(self.ctrl.prefix)
-        if (params["if_physical"] is not False or params["sim_auto_start"] is not False or
-                params["goal_heartbeat_timeout"] != 1. or not params["geofence"]["enable"] or
-                not .15 <= params["vel_cmd_timeout"] <= .6):
-            raise StopMission("Invalid SITL controller settings")
-        return params["geofence"]
-
-    def verify_graph(self):
-        self.verify()
-        ns = self.ns
-        pubs, subs, services = [dict(v) for v in rosgraph.Master(rospy.get_name()).getSystemState()]
-        pilot, node = ns+"pilot", self.ctrl.prefix
-        for topic in ("uav_ctrl/cmd_pose", "uav_ctrl/cmd_vel", "uav_ctrl/goal_heartbeat",
-                      "precision/enable_vision", "uav_servo/command"):
-            if pubs.get(ns+topic) != [pilot] or pubs.get("/"+topic):
-                raise StopMission("Wrong pilot on "+topic)
-        for topic, source in (("uav_ctrl/state", node), ("mavros/setpoint_raw/local", node),
-                              ("mavros/state", ns+"mavros"), ("mavros/extended_state", ns+"mavros"),
-                              ("precision/target", ns+"vision"), ("uav_servo/ack", "/recorder"),
-                              ("camera/rgb/image_raw", "/gazebo"), ("camera/rgb/camera_info", "/gazebo")):
-            if pubs.get(ns+topic) != [source]:
-                raise StopMission("Unexpected publisher on "+ns+topic)
-        if subs.get(ns+"uav_servo/command") != ["/recorder"]:
-            raise StopMission("Expected isolated simulated servo")
-        for service in ("mavros/cmd/arming", "mavros/set_mode", "mavros/cmd/land"):
-            if services.get(ns+service) != [ns+"mavros"]:
-                raise StopMission("Unexpected FCU on " + service)
-        for service in ("uav_ctrl/land", "uav_ctrl/hover", "uav_ctrl/resume"):
-            if services.get(ns+service) != [node]:
-                raise StopMission("Unexpected controller service " + service)
 
     def save(self, key, value):
         if self.monitor_ground:
@@ -197,6 +163,48 @@ class Aircraft(Link):
         elif distance(pose.xyz, (0, 0)) > .18:
             raise StopMission("Unexpected takeoff origin")
         return True
+
+
+class Aircraft(GroundLink):
+    """Only used in the validated isolated SITL session."""
+    def __init__(self, sync, ctrl, route, cfg):
+        if route.vehicle["environment"] != "sim":
+            raise StopMission("SITL control requires a simulated vehicle")
+        self.ns = "/"+sync.name+"/"
+        self.arm_time = rospy.Publisher(self.ns+"arm_sent_at", Time, queue_size=1)
+        super().__init__(sync, ctrl, route, cfg)
+
+    def verify(self):
+        params = rospy.get_param(self.ctrl.prefix)
+        if (params["if_physical"] is not False or params["sim_auto_start"] is not False or
+                params["goal_heartbeat_timeout"] != 1. or not params["geofence"]["enable"] or
+                not .15 <= params["vel_cmd_timeout"] <= .6):
+            raise StopMission("Invalid SITL controller settings")
+        return params["geofence"]
+
+    def verify_graph(self):
+        self.verify()
+        ns = self.ns
+        pubs, subs, services = [dict(v) for v in rosgraph.Master(rospy.get_name()).getSystemState()]
+        pilot, node = ns+"pilot", self.ctrl.prefix
+        for topic in ("uav_ctrl/cmd_pose", "uav_ctrl/cmd_vel", "uav_ctrl/goal_heartbeat",
+                      "precision/enable_vision", "uav_servo/command"):
+            if pubs.get(ns+topic) != [pilot] or pubs.get("/"+topic):
+                raise StopMission("Wrong pilot on "+topic)
+        for topic, source in (("uav_ctrl/state", node), ("mavros/setpoint_raw/local", node),
+                              ("mavros/state", ns+"mavros"), ("mavros/extended_state", ns+"mavros"),
+                              ("precision/target", ns+"vision"), ("uav_servo/ack", "/recorder"),
+                              ("camera/rgb/image_raw", "/gazebo"), ("camera/rgb/camera_info", "/gazebo")):
+            if pubs.get(ns+topic) != [source]:
+                raise StopMission("Unexpected publisher on "+ns+topic)
+        if subs.get(ns+"uav_servo/command") != ["/recorder"]:
+            raise StopMission("Expected isolated simulated servo")
+        for service in ("mavros/cmd/arming", "mavros/set_mode", "mavros/cmd/land"):
+            if services.get(ns+service) != [ns+"mavros"]:
+                raise StopMission("Unexpected FCU on " + service)
+        for service in ("uav_ctrl/land", "uav_ctrl/hover", "uav_ctrl/resume"):
+            if services.get(ns+service) != [node]:
+                raise StopMission("Unexpected controller service " + service)
 
     def prepare(self, returning):
         self.phase("PREPARE_BACK" if returning else "PREPARE_OUT")

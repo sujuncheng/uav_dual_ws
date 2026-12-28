@@ -1,0 +1,41 @@
+"""Environment and ownership checks, independent of ROS launch files."""
+from urllib.parse import urlsplit
+
+
+def verify_graph(environment, uri, use_sim_time, controller, publishers, own_name, use_servo):
+    sim = environment == "sim"
+    addr = urlsplit(uri)
+    if (environment not in ("sim", "physical") or (addr.port == 11321) != sim or
+            (sim and addr.hostname not in ("127.0.0.1", "localhost")) or
+            use_sim_time is not sim or controller.get("if_physical") is not (not sim)):
+        raise ValueError("ROS master, clock and controller must match the selected environment")
+    if not sim and (controller.get("sim_auto_start", False) is not False or
+                    controller.get("use_ext_odom") is not True):
+        raise ValueError("Expected physical, manual-start uav_ctrl with odometry monitoring")
+    if not 0.3 <= controller["goal_heartbeat_timeout"] <= 2.0:
+        raise ValueError("Expected 0.3..2 s goal heartbeat timeout")
+    if not 0.15 <= controller["vel_cmd_timeout"] <= 0.6:
+        raise ValueError("Expected bounded velocity timeout")
+    topics = ["/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_vel", "/uav_ctrl/goal_heartbeat",
+              "/precision/enable_vision"]
+    if use_servo:
+        topics.append("/uav_servo/command")
+    for topic in topics:
+        others = set(publishers.get(topic, [])) - {own_name}
+        if others:
+            raise ValueError("Competing publisher on %s: %s" % (topic, sorted(others)))
+    for topic in ("/mavros/setpoint_raw/local", "/mavros/setpoint_position/local",
+                  "/mavros/setpoint_velocity/cmd_vel", "/mavros/setpoint_velocity/cmd_vel_unstamped"):
+        if set(publishers.get(topic, [])) - {"/uav_ctrl_node"}:
+            raise ValueError("Second flight control source on " + topic)
+    camera = "/iris/camera/rgb" if sim else "/usb_cam"
+    peripherals = {camera+"/image_raw": "/gazebo", camera+"/camera_info": "/gazebo"}
+    if use_servo:
+        peripherals["/uav_servo/ack"] = "/precision_sim_io"
+    for topic, simulation_node in peripherals.items():
+        nodes = publishers.get(topic, [])
+        if (len(nodes) != 1 or (sim and nodes[0] != simulation_node)
+                or (not sim and nodes[0] in ("/gazebo", "/precision_sim_io"))):
+            raise ValueError("Missing, ambiguous or wrong-platform peripheral: " + topic)
+    if publishers.get("/precision/target", []) != ["/precision_vision"]:
+        raise ValueError("Expected one precision_vision instance")

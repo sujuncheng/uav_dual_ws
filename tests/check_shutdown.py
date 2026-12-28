@@ -14,12 +14,15 @@ def require(condition, message):
         raise RuntimeError(message)
 
 
-def exercise(flying):
-    args = ["bash", "start_sim.sh", "--gui", "--view", "raw"]
+def exercise(mode):
+    flying = mode == "flight"
+    args = ["bash", "start_sim.sh", "--auto-start", "--gui", "--view", "raw"]
     if not flying:
+        args[2] = "--wait-start"
+    if mode == "check":
         args.extend(["--check", "--keep-open"])
     env = dict(os.environ, DUAL_VIRTUAL_SCREEN="1", DUAL_CHECK_GUI="0", DUAL_SIM_FAULT="none")
-    mode = "flight" if flying else "check"
+    target = {"flight": "OUT_2", "waiting": "等待启动", "check": "Ctrl+C"}[mode]
     transcript = ROOT/"logs"/("shutdown_"+mode+".log")
     with transcript.open("w") as output:
         child = subprocess.Popen(args, cwd=ROOT, start_new_session=True, env=env,
@@ -28,7 +31,7 @@ def exercise(flying):
             deadline = time.monotonic()+100.
             while time.monotonic() < deadline and child.poll() is None:
                 text = transcript.read_text()
-                if ("OUT_2" if flying else "Ctrl+C") in text:
+                if target in text:
                     break
                 time.sleep(.2)
             else:
@@ -36,8 +39,12 @@ def exercise(flying):
             folder = Path(text.splitlines()[0].split(" ", 1)[1])
             require(folder.parent == ROOT/"logs", "Unexpected run directory")
             if not flying:
-                require("CHECK PASS" in text and not (folder/"pilots.log").exists(),
+                require((mode == "waiting" or "CHECK PASS" in text) and not (folder/"pilots.log").exists(),
                         "Check-only started a flight")
+            if mode == "check":
+                result = subprocess.run(["bash", "start_sim.sh", "--start"], cwd=ROOT, env=env,
+                                        stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=15)
+                require(result.returncode != 0, "Check-only accepted a flight trigger")
             start = time.monotonic()
             os.killpg(child.pid, signal.SIGINT)
             require(child.wait(timeout=30) == 130, "Missing normal interrupt status")
@@ -58,5 +65,5 @@ def exercise(flying):
 
 if __name__ == "__main__":
     (ROOT/"logs").mkdir(exist_ok=True)
-    exercise(True)
-    exercise(False)
+    for case in ("waiting", "flight", "check"):
+        exercise(case)

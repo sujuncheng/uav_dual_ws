@@ -1,1 +1,1 @@
-"""Coordinated autonomous delivery in an isolated Gazebo Classic world."""
+"""Dual-aircraft coordination for isolated SITL and manually armed physical platforms."""

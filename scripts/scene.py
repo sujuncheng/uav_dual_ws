@@ -135,10 +135,21 @@ def aircraft(run, models, name, index, route):
     return model
 
 
-def prepare(run, models, mission, simulation, precision, controller, missing=""):
+def start_policy(sim, override="config"):
+    # Earlier --simulation files had just the two pads and always started automatically.
+    sim.setdefault("sim_auto_start", True)
+    fields(sim, "uav1 uav2 sim_auto_start", "simulation")
+    if type(sim["sim_auto_start"]) is not bool:
+        raise ValueError("sim_auto_start must be a YAML boolean")
+    if override != "config":
+        sim["sim_auto_start"] = {"wait-start": False, "auto-start": True}[override]
+    return sim["sim_auto_start"]
+
+
+def prepare(run, models, mission, simulation, precision, controller, missing="", start_mode="config"):
     cfg, routes, landing = load_plan(mission, precision, controller)
     sim = load_yaml(simulation)
-    fields(sim, "uav1 uav2", "simulation")
+    auto = start_policy(sim, start_mode)
     scene = ET.parse(precision / "worlds/precision_landing.world").getroot()
     world = scene.find("world")
     world.find("gui/camera/pose").text = "-5.6 0 5.1 0 0.600 0"
@@ -186,7 +197,8 @@ def prepare(run, models, mission, simulation, precision, controller, missing="")
         (run / (name + ".yaml")).write_text(yaml.safe_dump(route.vehicle))
     write(scene, run / "dual.world")
     shutil.copyfile(mission, run / "mission.yaml")
-    shutil.copyfile(simulation, run / "simulation.yaml")
+    (run / "simulation.yaml").write_text(yaml.safe_dump(sim))
+    (run / "sim_auto_start").write_text(str(auto).lower()+"\n")
     print("[field] 2 PX4 instances, 2 cameras, home pads:", 1 if missing else 2)
 
 
@@ -195,11 +207,12 @@ if __name__ == "__main__":
     for arg in ("run", "models", "mission", "simulation"):
         parser.add_argument(arg, type=Path)
     parser.add_argument("--missing", choices=("", *NAMES), default="")
+    parser.add_argument("--start-mode", choices=("config", "auto-start", "wait-start"), default="config")
     args = parser.parse_args()
     packages = rospkg.RosPack()
     try:
         prepare(args.run, args.models, args.mission, args.simulation,
                 Path(packages.get_path("precision_bringup")),
-                Path(packages.get_path("uav_ctrl")) / "config/uav_ctrl.yaml", args.missing)
+                Path(packages.get_path("uav_ctrl")) / "config/uav_ctrl.yaml", args.missing, args.start_mode)
     except (OSError, ValueError, yaml.YAMLError) as err:
         parser.error(str(err))

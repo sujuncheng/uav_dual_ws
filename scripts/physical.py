@@ -1,0 +1,147 @@
+#!/usr/bin/env python3
+"""两机使用同一入口。默认自动识别本机并启动双机任务，解锁与 OFFBOARD 由飞手确认。"""
+import argparse
+import fcntl
+import os
+from pathlib import Path
+import sys
+
+# rospy caches the namespace at import time. Only import ROS modules after configure().
+from dual_mission.bootstrap import NAMES, configure
+
+
+def parse():
+    parser = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    modes = parser.add_mutually_exclusive_group()
+    for mode, help_text in (
+            ("init", "创建新场地参数，不覆盖已有目录"),
+            ("network", "只检查网卡与机号，显示 ROS 网络，不访问设备"),
+            ("validate", "离线检查两机任务与外设参数"),
+            ("prepare", "启动本机平台并与对机联检，通过后退出，不启动任务"),
+            ("start", "自动启动本机平台、配对和双机任务（默认）"),
+            ("leader", "分步调试用，仅在 uav1 运行协调节点")):
+        modes.add_argument("--"+mode, action="store_const", const=mode, dest="mode", help=help_text)
+    for mode in ("controller", "peripherals", "check", "check-pair", "pilot"):
+        modes.add_argument("--"+mode, choices=NAMES, metavar="UAV", help="分步调试，机号须匹配本机 IP")
+    parser.add_argument("folder", nargs="?", default=Path("vehicles/field"), type=Path,
+                        help="场地目录，默认 vehicles/field")
+    parser.add_argument("run", nargs="?", help="仅 --pilot 和 --leader 需要的相同批次名")
+    parser.add_argument("--session-file", type=Path, help=argparse.SUPPRESS)
+    parser.add_argument("--expected-profile", help=argparse.SUPPRESS)
+    args = parser.parse_args()
+    if (args.pilot is not None or args.mode == "leader") != (args.run is not None):
+        parser.error("Only --pilot UAV and --leader require a run ID")
+    if args.session_file and not args.check_pair:
+        parser.error("Unexpected session file")
+    if args.mode is None and not (args.controller or args.peripherals or args.check or args.check_pair or args.pilot):
+        args.mode = "start"
+    return args
+
+
+def start_controller(site, name, master):
+    import rospy
+    from dual_mission.network import ensure_unused
+    from dual_mission.preflight import check_idle, check_fcu
+
+    ensure_unused(master, "/uav_ctrl_node")
+    check_fcu(master, site, name)
+    rospy.init_node("dual_controller_check", anonymous=True)
+    check_idle(controller_only=True)
+    rospy.signal_shutdown("Ground checks complete")
+    os.execvp("bash", ["bash", "scripts/physical_controller.sh", str(site.folder/name/"control.yaml")])
+
+
+def main():
+    args = parse()
+    if args.mode not in ("init", "validate"):
+        requested = args.controller or args.peripherals or args.check or args.check_pair or args.pilot
+        if args.mode == "leader":
+            requested = "uav1"
+        name = configure(args.folder, requested, pilot=bool(args.pilot), pair=bool(args.check_pair))
+        if args.mode == "network":
+            return 0
+    from dual_mission.site import create_site, load_site
+    if args.mode == "init":
+        create_site(args.folder)
+        print("已生成未验收的实机配置，请补齐两机参数、底座档案和相机标定。", args.folder)
+        return 0
+    site = load_site(args.folder)
+    print("[physical] profile=%s verified=%s" % (site.digest, site.team["physical_verified"]))
+    if args.expected_profile and args.expected_profile != site.digest:
+        raise RuntimeError("启动期间配置发生变化，请重新检查两机参数")
+    if args.mode == "validate":
+        print("离线任务配置检查通过。未连接 ROS，未核实设备或授权飞行。")
+        return 0
+    if args.mode in ("start", "prepare"):
+        from dual_mission.deployment import deploy
+        return deploy(site, name, prepare=args.mode == "prepare")
+    return component(args, site, name)
+
+
+def component(args, site, name):
+    import rospy
+    from dual_mission.coordinator import coordinate
+    from dual_mission.manual import fly_physical
+    from dual_mission.msg import Step
+    from dual_mission.network import check_pair, ensure_unused, local_master, share_publisher
+    from dual_mission.preflight import check_idle, check_platform
+
+    if args.pilot or args.mode == "leader":
+        run_id = site.authorize(args.run)
+    if args.session_file:
+        site.require_verified()
+    master = local_master(site, name)
+    if args.controller:
+        start_controller(site, name, master)
+    if args.peripherals:
+        check_platform(site, name, peripherals=False)
+        rospy.init_node("dual_peripheral_check", anonymous=True)
+        check_idle(controller_only=True)
+        rospy.signal_shutdown("Peripheral ground checks complete")
+        os.execvp("rosrun", ["rosrun", "precision_bringup", "peripherals.py", "--physical",
+                             str(site.folder/name/"vehicle.yaml"), str(site.folder/"precision.yaml")])
+    if args.check:
+        rospy.init_node("dual_readonly_check", anonymous=True)
+        check_platform(site, name)
+        check_idle()
+        print("[physical] %s 本机只读检查通过，未发送控制指令。" % name)
+        return 0
+    role = "leader" if args.mode == "leader" or args.check_pair == "uav1" else name
+    caller = "/leader" if role == "leader" else "/"+name+"/pilot"
+    folder = Path("logs")/("physical_"+role)
+    folder.mkdir(exist_ok=True)
+    with (folder/"active.lock").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        ensure_unused(master, caller)
+        if args.check_pair == "uav1":
+            ensure_unused(master, "/uav1/pilot")
+        check_platform(site, name)
+        rospy.init_node(caller.split("/")[-1], argv=[sys.argv[0]])
+        if rospy.get_name() != caller:
+            raise RuntimeError("Unexpected pilot/leader namespace")
+        check_idle()
+        if args.check_pair:
+            timeout = site.cfg["startup_timeout_s"] if args.expected_profile else 45.
+            token = check_pair(site, timeout, negotiate=bool(args.session_file))
+            check_idle()
+            if args.session_file:
+                site.authorize(token)
+                with args.session_file.open("x") as fp:
+                    fp.write(token)
+            return 0
+        run = folder/run_id
+        run.mkdir(exist_ok=False)
+        print("[physical]", role, run)
+        if args.pilot:
+            return fly_physical(name, run, site)
+        pub = rospy.Publisher("/dual/step", Step, queue_size=1, tcp_nodelay=True)
+        with share_publisher(site, pub):
+            return coordinate(run, site.cfg, site.routes, pub)
+
+
+if __name__ == "__main__":
+    try:
+        sys.exit(main())
+    except (Exception, KeyboardInterrupt) as exc:
+        print("[physical] 停止。", str(exc) or repr(exc), file=sys.stderr)
+        sys.exit(1)

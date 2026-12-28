@@ -55,8 +55,9 @@ class Barrier:
 
     def _deadline(self):
         cfg = self.cfg
-        if self.stage in ("PREPARE", "RESTART", "OFFBOARD_OUT", "OFFBOARD_BACK"):
-            return cfg["startup_timeout_s"] + (cfg["relaunch_delay_s"] if self.stage == "OFFBOARD_BACK" else 0.)
+        if self.stage in ("PREPARE", "RESTART", "OFFBOARD_OUT", "OFFBOARD_BACK", "MANUAL_OUT", "MANUAL_BACK"):
+            delayed = self.stage == "OFFBOARD_BACK" or (self.stage == "RESTART" and "MANUAL_BACK" in self.steps)
+            return cfg["startup_timeout_s"] + (cfg["relaunch_delay_s"] if delayed else 0.)
         if self.stage in ("VISUAL_LAND", "ACQUIRE"):
             return cfg["landing_timeout_s"] + 60
         if self.stage == "LAND_TARGET":
@@ -80,7 +81,7 @@ class Barrier:
 
     def update(self, now, wall):
         if now < self.clock or wall-self.last_clock_wall > 2.:
-            raise Abort("Lost or reversed simulation clock")
+            raise Abort("Lost or reversed ROS clock")
         if now > self.clock:
             self.last_clock_wall = wall
             self.clock = now
@@ -122,6 +123,10 @@ class Barrier:
             if self.stage == "RELEASE":
                 self.released = now
         if now-self.together < self._hold_time():
+            return False
+        # Physical flight never issues an arm proposal. The operators must wait for MANUAL_BACK.
+        if (self.stage == "RESTART" and "MANUAL_BACK" in self.steps and
+                now < self.released+self.cfg["relaunch_delay_s"]):
             return False
         # Propose the time in advance, so a normal handshake fits inside the configured delay.
         if self.stage == "OFFBOARD_BACK" and now+.50 < self.released+self.cfg["relaunch_delay_s"]:

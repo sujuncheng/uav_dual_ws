@@ -1,0 +1,25 @@
+# 由实机入口复制到 vehicles/<场地>/<机号>/vehicle.yaml，填写实测数据。
+# 留空或引用仿真标定时，实机入口会拒绝启动。
+environment: physical
+board:
+  marker_size_m: null
+  pitch_m: null
+  outer_size_m: null
+  min_side_px: 13
+  max_reprojection_px: 3.0
+camera:
+  frame_id: camera_optical_frame
+  position_flu_m: null        # [x, y, z]，飞控原点到镜头光心，米
+  correction_rpy_deg: null    # [roll, pitch, yaw]，度，正下视且图上朝前时全 0
+  calibration_file: camera.yaml
+  fps: 30
+  device: /dev/video0
+servo:
+  position_flu_m: null        # [x, y, z]，飞控原点到投放口，米
+  channel: null               # 实测通道，0 起算
+  idle_deg: [90, 90, 90]      # 6 路固件填写六个安全角度
+  closed_deg: 90
+  open_deg: 0
+  ack_timeout_s: 1.0
+  port: /dev/ttyUSB0
+  baud: 57600

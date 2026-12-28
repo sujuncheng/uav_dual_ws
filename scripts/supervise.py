@@ -23,6 +23,10 @@ def main():
                "--pid", "--fork", "--mount-proc", "--kill-child", "setsid",
                "bash", "scripts/session.sh", *sys.argv[1:]]
     process = subprocess.Popen(command, start_new_session=True, pass_fds=(8, 9))
+    # This exec'd unshare PID, not this supervisor, owns the isolated network.
+    # Only the holder of the exclusive lock can replace the PID.
+    os.ftruncate(9, 0)
+    os.write(9, ("%d\n" % process.pid).encode("ascii"))
     children = Path("/proc/%d/task/%d/children" % (process.pid, process.pid))
     deadline = None
     while process.poll() is None:

@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -eo pipefail
-[[ $$ == 1 && $# == 7 ]] || { echo '请从 start_sim.sh 启动隔离仿真' >&2; exit 2; }
+[[ $$ == 1 && $# == 8 ]] || { echo '请从 start_sim.sh 启动隔离仿真' >&2; exit 2; }
+exec 9>&-  # outer supervisor and unshare retain the lock
 ip link set lo up
 [[ "$(ip -o link show | wc -l)" == 1 ]] || exit 1
 run="$1"
@@ -21,7 +22,9 @@ source devel/setup.bash
 source "$px4/Tools/simulation/gazebo-classic/setup_gazebo.bash" "$px4" "$px4/build/px4_sitl_default" >/dev/null
 export ROS_PACKAGE_PATH="$ROS_PACKAGE_PATH:$px4:$px4/Tools/simulation/gazebo-classic/sitl_gazebo-classic"
 classic="$px4/Tools/simulation/gazebo-classic/sitl_gazebo-classic"
-python3 scripts/scene.py "$run" "$classic/models" "$mission" "$sim" --missing "$missing"
+python3 scripts/scene.py "$run" "$classic/models" "$mission" "$sim" --missing "$missing" --start-mode "$8"
+read -r auto <"$run/sim_auto_start"
+[[ "$auto" == true || "$auto" == false ]] || exit 2
 precision=$(ROS_HOME="$run/ros" rospack find precision_bringup)
 export GAZEBO_MODEL_PATH="$run/models:$precision/models:$GAZEBO_MODEL_PATH"
 unset ROS_HOSTNAME ROS_NAMESPACE
@@ -134,6 +137,11 @@ fi
 if [[ "$check" == true ]]; then
     echo '[SITL] CHECK PASS'
 else
+    if [[ "$auto" == false ]]; then
+        run_task python3 scripts/wait_for_start.py "$launch"
+        # Recheck topic ownership and both cameras before creating the two pilots.
+        run_task python3 scripts/check_field.py "$run" "$launch"
+    fi
     run_task bash scripts/fly.sh "$run" "$fault" "$view"
     python3 tests/check_sitl.py "$run"
     python3 scripts/replay.py "$run"

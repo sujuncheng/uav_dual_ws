@@ -1,0 +1,23 @@
+# 双机航线、等待与投放参数统一放在同一场地的 mission.yaml 或仿真任务配置里。
+drop:
+  enabled: true               # 双机任务需要本地舵机桥和命令回执
+
+landing:
+  pad_z_m: 0.0                # 着陆板平面在 map 下的高度
+  handoff_height_m: 0.40      # 视觉测得飞控高于板面多少米时允许移交降落
+  max_radius_m: 0.70          # 最后航点附近允许校位的半径
+  max_plane_error_m: 0.22     # 视觉反算板面与配置高度的最大差
+  max_age_s: 0.23
+  acquire_timeout_s: 12
+  loss_timeout_s: 2.0
+  tracking_timeout_s: 45
+  min_frames: 4
+  kp_xy: 1.45
+  ki_xy: 0.32                # 只在近中心累计，补偿持续小偏差
+  damping_xy: 0.32           # 视觉相对速度阻尼
+  max_xy_mps: 0.22
+  descent_mps: 0.15
+  align_m: 0.040
+  handoff_xy_m: 0.030         # 仅移交飞控时使用的更严格水平误差
+  pause_m: 0.060
+  stable_s: 0.55

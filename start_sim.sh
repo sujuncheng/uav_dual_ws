@@ -3,8 +3,14 @@
 set -eo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 usage() {
-    echo '用法: bash start_sim.sh [--gui|--headless] [--view [raw|debug|both]] [--check] [--keep-open] [--mission FILE] [--simulation FILE]'
+    echo '用法: bash start_sim.sh [--gui|--headless] [--view [raw|debug|both]] [--wait-start|--auto-start] [--check] [--keep-open] [--mission FILE] [--simulation FILE]'
+    echo '手动模式下在第二个终端执行 bash start_sim.sh --start'
 }
+if [[ "${1:-}" == --start ]]; then
+    [[ $# == 1 ]] || { usage; exit 2; }
+    exec bash scripts/trigger_sim.sh
+fi
+start_mode=config
 gui=false
 view=none
 keep=false
@@ -18,6 +24,9 @@ while (( $# )); do
         --view)
             view=debug
             if [[ "${2:-}" =~ ^(raw|debug|both)$ ]]; then view="$2"; shift; fi ;;
+        --wait-start|--auto-start)
+            [[ "$start_mode" == config ]] || { usage; exit 2; }
+            start_mode="${1#--}" ;;
         --keep-open) keep=true ;;
         --check) check=true ;;
         --mission|--simulation)
@@ -37,8 +46,8 @@ fi
 mkdir -p logs
 exec 8>logs/build.lock
 flock -sn 8 || { echo '正在构建项目' >&2; exit 1; }
-exec 9>logs/sitl.lock
+exec 9<>logs/sitl.lock
 flock -n 9 || { echo '已有本工作空间仿真在运行' >&2; exit 1; }
 run="$(mktemp -d "$PWD/logs/dual_$(date +%Y%m%d_%H%M%S)_XXXX")"
 echo "[SITL] $run"
-exec python3 scripts/supervise.py "$run" "$gui" "$view" "$keep" "$check" "$mission" "$sim"
+exec python3 scripts/supervise.py "$run" "$gui" "$view" "$keep" "$check" "$mission" "$sim" "$start_mode"

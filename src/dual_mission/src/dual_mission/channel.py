@@ -32,8 +32,8 @@ class Channel:
             if self.inbox is None or msg.header.stamp >= self.inbox[1].header.stamp:
                 self.inbox = (time.monotonic(), msg)
 
-    def start(self):
-        deadline = time.monotonic()+45.
+    def start(self, timeout=45.):
+        deadline = time.monotonic()+timeout
         while self.inbox is None:
             if time.monotonic() >= deadline or rospy.is_shutdown():
                 raise StopMission("Leader missing at startup")

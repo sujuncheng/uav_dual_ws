@@ -1,0 +1,14 @@
+<launch>
+  <!-- Standalone inspection is pixel-only unless a board profile is supplied. -->
+  <arg name="vehicle_file" default=""/>
+  <arg name="standalone" default="true"/>
+  <arg name="image" default="/usb_cam/image_raw"/>
+  <arg name="info" default="/usb_cam/camera_info"/>
+  <node pkg="precision_vision" type="vision_node.py" name="precision_vision"
+        clear_params="true" output="screen" required="true">
+    <param name="vehicle_file" type="str" value="$(arg vehicle_file)"/>
+    <param name="standalone" type="bool" value="$(arg standalone)"/>
+    <remap from="/usb_cam/image_raw" to="$(arg image)"/>
+    <remap from="/usb_cam/camera_info" to="$(arg info)"/>
+  </node>
+</launch>

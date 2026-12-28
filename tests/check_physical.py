@@ -1,0 +1,250 @@
+"""End-to-end hardware interface test under tests/run_physical_mock.sh only."""
+import json
+import os
+from pathlib import Path
+import signal
+import socket
+import subprocess
+import sys
+import time
+
+import rosgraph
+
+from dual_mission.plan import NAMES
+from dual_mission.site import load_site
+
+
+def check(condition, reason):
+    if not condition:
+        raise RuntimeError(reason)
+
+
+def inspect_graphs(masters):
+    for name in NAMES:
+        pubs = dict(masters[name].getSystemState()[0])
+        check(pubs.get("/dual/step") == ["/leader"], "Missing leader")
+        check(pubs.get("/uav2/progress") == ["/uav2/pilot"], "Missing peer progress")
+        check(bool(pubs.get("/uav1/progress")) == (name == "uav1"), "Unexpected uav1 export")
+        check(pubs.get("/uav_ctrl/cmd_pose") == ["/"+name+"/pilot"], "Foreign flight publisher")
+        check(pubs.get("/uav_servo/command") == ["/"+name+"/pilot"], "Foreign servo publisher")
+        check(pubs.get("/mavros/setpoint_raw/local") == ["/uav_ctrl_node"], "Foreign controller")
+
+
+def main(other, run, mode):
+    check({s[1] for s in socket.if_nameindex()} == {"lo", "dual1"}
+          and Path("/proc/self/uid_map").read_text().split()[2:] == ["1"]
+          and not os.path.samefile("/proc/self/ns/net", "/proc/%s/ns/net" % other),
+          "Requires two private network namespaces")
+    site = load_site("/tmp/dual_bench")
+    check([site.team[n]["ip"] for n in NAMES] == ["192.0.2.11", "192.0.2.12"], "Unexpected test hosts")
+    masters = {n: rosgraph.Master("/test", site.master(n)) for n in NAMES}
+    children = {}
+
+    def launch(name, label, *args):
+        ip = site.team[name]["ip"]
+        env = dict(os.environ, ROS_MASTER_URI=site.master(name), ROS_IP=ip, ROS_HOME="/tmp/ros_"+name)
+        if args[:2] == ("bash", "start_physical.sh"):
+            env.update(ROS_MASTER_URI="http://127.0.0.1:11555", ROS_IP="192.0.2.99",
+                       ROS_HOSTNAME="invalid.host", ROS_NAMESPACE="/stale", ROS_IPV6="on")
+        prefix = [] if name == "uav1" else ["nsenter", "--target", other, "--net", "--"]
+        path = run/(name+"_"+label+".log")
+        with path.open("w") as output:
+            proc = subprocess.Popen(prefix+list(args), env=env, stdout=output, stderr=subprocess.STDOUT,
+                                    start_new_session=True)
+        children[path] = proc
+        return proc
+
+    def healthy():
+        for path, child in children.items():
+            if child.poll() is not None:
+                raise RuntimeError(path.name+" exited: "+path.read_text()[-1050:])
+
+    def controller(name, label):
+        return launch(name, label, "roslaunch", "--wait", "uav_ctrl", "ctrl.launch",
+                      "config_file:="+str(site.folder/name/"control.yaml"), "if_physical:=true",
+                      "sim_auto_start:=false")
+
+    def wait_ok(child):
+        code = child.wait(timeout=25)
+        path = next(p for p, c in children.items() if c is child)
+        check(code == 0, path.name+" failed: "+path.read_text()[-1300:])
+        del children[path]
+
+    if mode == "--auto":
+        return automatic(site, run, launch, masters)
+    for name in NAMES:
+        launch(name, "master", "roscore", "-p", "11311")
+    start = time.monotonic()
+    while True:
+        healthy()
+        try:
+            if all(masters[n].getUri().rstrip("/") == site.master(n) and masters[n].hasParam("/run_id")
+                   for n in NAMES):
+                break
+        except OSError:
+            pass
+        check(time.monotonic()-start < 10., "ROS masters unavailable")
+        time.sleep(.1)
+
+    controllers = {}
+    for name in NAMES:
+        for node in ("mavros", "uav_cam_node", "precision_vision", "uav_servo_serial"):
+            launch(name, node, sys.executable, "tests/mock_devices.py", name, node)
+    time.sleep(2.)
+    healthy()
+    ctrl_start = launch("uav1", "controller_cli", "bash", "start_physical.sh", "--controller", "uav1",
+                        str(site.folder))
+    wait_ok(ctrl_start)
+    controllers["uav2"] = controller("uav2", "out")
+    deadline = time.monotonic()+35.
+    while True:
+        healthy()
+        if all("/uav_ctrl/state" in dict(m.getSystemState()[0]) for m in masters.values()):
+            break
+        check(time.monotonic() < deadline, "Controllers did not register")
+        time.sleep(.2)
+    time.sleep(1.5)
+    entry = ("bash", "start_physical.sh")
+    folder = str(site.folder)
+    checks = [launch(n, "check", *entry, "--check", n, folder) for n in NAMES]
+    for child in checks:
+        wait_ok(child)
+    print("[mock] independent masters, fresh grounded checks PASS")
+    # Exercise diagnostics before verification, and prove flight remains blocked.
+    team = site.folder/"team.yaml"
+    verified = team.read_text()
+    team.write_text(verified.replace("physical_verified: true", "physical_verified: false"))
+    refused = launch("uav1", "unverified", *entry, "--pilot", "uav1", folder, "blocked")
+    check(refused.wait(timeout=10) != 0, "Unverified pilot accepted")
+    check("physical_verified" in (run/"uav1_unverified.log").read_text(), "Wrong refusal reason")
+    del children[run/"uav1_unverified.log"]
+    pair = [launch(n, "pair", *entry, "--check-pair", n, folder) for n in NAMES]
+    for child in pair:
+        wait_ok(child)
+    for name in NAMES:
+        check("双向通信通过" in (run/(name+"_pair.log")).read_text(), "Pair diagnostic failed")
+        check("servo (" not in (run/(name+"_uav_servo_serial.log")).read_text(), "Servo output in check")
+        check("/uav_ctrl/cmd_pose" not in dict(masters[name].getSystemState()[0]), "Flight output in check")
+    team.write_text(verified)
+    print("[mock] unverified flight rejected, both non-actuating field diagnostics PASS")
+    pilots = [launch(n, "pilot", *entry, "--pilot", n, folder, "bench") for n in NAMES]
+    time.sleep(3.)
+    healthy()
+    leader = launch("uav1", "leader", *entry, "--leader", folder, "bench")
+    replaced = set()
+    inspected = False
+    while leader.poll() is None:
+        for name in NAMES:
+            if name in replaced or not (site.folder/name/"replace").is_file():
+                continue
+            print("[mock] replacing terminal controller", name)
+            if name == "uav1":
+                # The real --controller wrapper detaches roslaunch. Retire only the mocked LANDED node.
+                stop = launch(name, "retire", "rosnode", "kill", "/uav_ctrl_node")
+                wait_ok(stop)
+                time.sleep(.6)
+            else:
+                old = controllers[name]
+                old.send_signal(signal.SIGINT)
+                wait_ok(old)
+            controllers[name] = controller(name, "back")
+            replaced.add(name)
+        if not inspected and "MANUAL_OUT" in (run/"uav1_leader.log").read_text():
+            inspect_graphs(masters)
+            inspected = True
+            print("[mock] cross-master topic isolation PASS")
+        for c in pilots:
+            if c.poll() not in (None, 0):
+                wait_ok(c)
+        time.sleep(.1)
+    wait_ok(leader)
+    for child in pilots:
+        wait_ok(child)
+    check(replaced == set(NAMES) and inspected, "Skipped handover")
+    path = Path("logs/physical_leader")/site.authorize("bench")/"events.jsonl"
+    verify_result(site, path, run, controllers)
+
+
+def automatic(site, run, launch, masters):
+    entry = ("bash", "start_physical.sh")
+    team = site.folder/"team.yaml"
+    original = team.read_text()
+    team.write_text(original.replace("physical_verified: true", "physical_verified: false"))
+    for name in NAMES:
+        check(launch(name, "ip", *entry, "--network").wait(10) == 0, "Network identity failed")
+        env = (run/(name+"_ip.log")).read_text()
+        check("[network] "+name+" " in env and "ROS_MASTER_URI="+site.master(name) in env,
+              "Wrong local master")
+    check(launch("uav1", "wrong", *entry, "--check", "uav2").wait(10) != 0, "Wrong airframe accepted")
+    check("本机为 uav1" in (run/"uav1_wrong.log").read_text(), "Wrong refusal reason")
+    check(launch("uav1", "blocked", *entry).wait(10) != 0 and
+          "physical_verified" in (run/"uav1_blocked.log").read_text(), "Unverified task accepted")
+    check(not list(Path("logs").glob("deploy_*")), "Unverified startup touched devices")
+    print("[mock] IP discovery, stale shell environment and startup guards PASS")
+    for label, options in (("prepare", ["--prepare"]), ("auto", [])):
+        tasks = {}
+        for name in (("uav1", "uav2") if label == "prepare" else ("uav2", "uav1")):
+            tasks[name] = launch(name, label, *entry, *options)
+            if len(tasks) == 1:
+                time.sleep(2.)
+        checked = False
+        deadline = time.monotonic()+100.
+        while True:
+            for name, task in tasks.items():
+                if task.poll() not in (None, 0):
+                    raise RuntimeError(name+" "+label+" failed: "+(run/(name+"_"+label+".log")).read_text()[-1600:])
+            if label == "auto" and not checked and "MANUAL_OUT" in (run/"uav1_auto.log").read_text():
+                inspect_graphs(masters)
+                checked = True
+                print("[mock] two one-command starts, cross-master topic isolation PASS")
+            if all(t.poll() == 0 for t in tasks.values()):
+                break
+            check(time.monotonic() < deadline, "Timed out in "+label)
+            time.sleep(.1)
+        for name in NAMES:
+            output = (run/(name+"_"+label+".log")).read_text()
+            check("双向通信通过" in output, "Missing pair check")
+            if label == "prepare":
+                check("servo (" not in (run/(name+"_uav_servo_serial.log")).read_text(), "Servo output in check")
+                check(not list(Path("logs").glob("physical_*/**/events.jsonl")), "Unexpected mission")
+            else:
+                check(checked and output.count("仅更换本次启动的控制器") == 1, "Missing local replacement")
+                check("MANUAL_OUT" in output and "MANUAL_BACK" in output, "Missing pilot prompts")
+            try:
+                masters[name].getUri()
+            except OSError:
+                pass
+            else:
+                raise RuntimeError("Owned roscore still running after "+label)
+        if label == "prepare":
+            print("[mock] unattended paired field diagnostics, no actuator writes, clean shutdown PASS")
+            team.write_text(original)
+    path, = Path("logs/physical_leader").glob("*/events.jsonl")
+    for name in NAMES:
+        check((Path("logs/physical_"+name)/path.parent.name).is_dir(), "Different pilot session")
+    check(path.parent.name.endswith("_"+site.digest), "Wrong profile digest")
+    verify_result(site, path, run)
+
+
+def verify_result(site, path, run, controllers=None):
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    (run/"events.jsonl").write_bytes(path.read_bytes())
+    check(events[-1]["event"] == "DONE", "No completed flight")
+    begins = {e["stage"]: e["t"] for e in events if e["event"] == "BEGIN"}
+    check(begins["MANUAL_BACK"]-begins["RELEASE"] >= site.cfg["relaunch_delay_s"], "Early return")
+    check(not any(s.startswith(("ARM_", "OFFBOARD_", "SYNC_")) for s in begins), "SITL stages observed")
+    for name in NAMES:
+        servo = (run/(name+"_uav_servo_serial.log")).read_text().splitlines()
+        opened = "(0, 90, 90)" if name == "uav1" else "(90, 0, 90)"
+        check([s for s in servo if s.startswith("servo ")] == ["servo (90, 90, 90)", "servo "+opened,
+                                                               "servo (90, 90, 90)"], "Wrong local servo sequence")
+        if controllers:
+            check(controllers[name].poll() is None, "Mission stopped the external controller")
+        for stage in ("MANUAL_OUT", "MANUAL_BACK"):
+            check(any(e.get("vehicle") == name and e["stage"] == stage and e["event"] == "READY"
+                      for e in events), "Skipped manual readiness")
+    print("[mock] PASS  two flights, two independent controllers per aircraft, one ground release each")
+
+
+if __name__ == "__main__":
+    main(sys.argv[1], Path(sys.argv[2]), sys.argv[3])

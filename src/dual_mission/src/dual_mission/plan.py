@@ -3,11 +3,11 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 
-from precision_mission.config import fields, integer, load_route, load_vehicle, vector
+from precision_mission.config import fields, integer, load_precision, load_vehicle, vector
 from precision_vision.model import load_yaml, number
 from uav_client import validate_mission
 
-NAMES = ("uav1", "uav2")
+from .bootstrap import NAMES
 
 
 @dataclass(frozen=True)
@@ -48,7 +48,7 @@ def segment_distance(a, b, c, d):
 
 
 def peripherals(entry, vehicle):
-    """Resolve independent airframe parameters without writing to the single-vehicle workspace."""
+    """Resolve independent airframe parameters for each simulated vehicle."""
     camera = entry["camera_position_flu_m"]
     vector(camera, "camera_position_flu_m", 3, 2.)
     vehicle["camera"]["position_flu_m"] = list(camera)
@@ -68,8 +68,11 @@ def peripherals(entry, vehicle):
 
 
 def make_route(name, entry, vehicle, fence):
-    fields(entry, "origin_xy_m waypoints target camera_position_flu_m servo", name)
-    peripherals(entry, vehicle)
+    if vehicle["environment"] == "physical":
+        fields(entry, "origin_xy_m waypoints target", name)
+    else:
+        fields(entry, "origin_xy_m waypoints target camera_position_flu_m servo", name)
+        peripherals(entry, vehicle)
     origin = tuple(vector(entry["origin_xy_m"], "origin_xy_m", 2, 100))
     points = validate_mission(entry["waypoints"])[0]
     target = validate_mission([entry["target"]])[0][0]
@@ -106,7 +109,7 @@ def check_separation(routes, radius, minimum):
             raise ValueError("Unsafe horizontal separation at leg %d" % i)
 
 
-def load_plan(mission_file, precision, controller_file):
+def mission_settings(mission_file):
     cfg = load_yaml(mission_file)
     fields(cfg, "uav1 uav2 hold_s post_disarm_delay_s relaunch_delay_s open_s ground_xy_m "
            "min_separation_m startup_timeout_s waypoint_timeout_s landing_timeout_s "
@@ -120,6 +123,19 @@ def load_plan(mission_file, precision, controller_file):
     number(cfg["ground_xy_m"], "ground_xy_m", 0.03, 0.30)
     number(cfg["min_separation_m"], "min_separation_m", 1., 20)
     number(cfg["heartbeat_timeout_s"], "heartbeat_timeout_s", 0.5, 3.)
+    return cfg
+
+
+def check_approach(route, landing, fence):
+    if route.outbound[0][2] <= landing["pad_z_m"] + landing["handoff_height_m"] + 0.08:
+        raise ValueError("Home waypoint too low for vision")
+    for axis in "xy":
+        if min(-fence[axis+"_min"], fence[axis+"_max"]) < landing["max_radius_m"]:
+            raise ValueError("Visual approach outside controller fence")
+
+
+def load_plan(mission_file, precision, controller_file):
+    cfg = mission_settings(mission_file)
     root = Path(precision) / "config"
     fence = load_yaml(controller_file)["geofence"]
     routes = {}
@@ -127,22 +143,23 @@ def load_plan(mission_file, precision, controller_file):
         vehicle = load_vehicle(root / "sim.yaml", "sim")
         vehicle["camera"]["frame_id"] = name + "/camera_optical_frame"
         routes[name] = make_route(name, cfg[name], vehicle, fence)
-        landing = load_route(root / "mission.yaml", vehicle)["landing"]
+        landing = load_precision(root / "precision.yaml", vehicle)["landing"]
         # A board location is solely a property of the world, never sent to a pilot.
         vehicle.pop("simulation")
-        if routes[name].outbound[0][2] <= landing["handoff_height_m"] + 0.08:
-            raise ValueError("Home waypoint too low for vision")
-        for axis in "xy":
-            if min(-fence[axis+"_min"], fence[axis+"_max"]) < landing["max_radius_m"]:
-                raise ValueError("Visual approach outside controller fence")
+        check_approach(routes[name], landing, fence)
     check_separation(routes, landing["max_radius_m"], cfg["min_separation_m"])
     return cfg, routes, landing
 
 
 def stages(route):
     n = len(route.outbound)
-    return (["PREPARE", "OFFBOARD_OUT", "SYNC_OUT", "ARM_OUT"] +
+    def launch(leg):
+        if route.vehicle["environment"] == "physical":
+            return ["MANUAL_"+leg]
+        return ["OFFBOARD_"+leg, "SYNC_"+leg, "ARM_"+leg]
+
+    return (["PREPARE"] + launch("OUT") +
             ["OUT_%d" % i for i in range(1, n+1)] +
-            ["LAND_TARGET", "RELEASE", "CLOSE", "RESTART", "OFFBOARD_BACK", "SYNC_BACK", "ARM_BACK"] +
+            ["LAND_TARGET", "RELEASE", "CLOSE", "RESTART"] + launch("BACK") +
             ["BACK_%d" % i for i in range(n, 0, -1)] +
             ["ACQUIRE", "VISUAL_LAND", "COMPLETE"])

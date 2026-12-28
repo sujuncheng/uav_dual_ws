@@ -1,10 +1,24 @@
 # 双机协同往返与 ArUco 精准降落
 
-两架 PX4 仿真机各有一条航线。先到的飞机在自己的点上等，等同一序号的两机都稳定到位，协调节点才允许继续。两机在各自目标点降落、锁桨、投放，等待约定时间后再次解锁，按各自航点倒序飞回。两机都看清各自起点的着陆板后，分别做视觉校位和降落。
+两架 PX4 飞机各有一条航线。先到的飞机在自己的点上等，等同一序号的两机都稳定到位，协调节点才允许继续。两机在各自目标点降落、锁桨、投放，等待约定时间后再次解锁，按各自航点倒序飞回。两机都看清各自起点的着陆板后，分别做视觉校位和降落。
 
-本项目只运行在 **ROS Noetic + PX4 SITL + Gazebo Classic**。两架机都使用下视相机和原图中的嵌套 ArUco 板。舵机由 ROS 节点模拟命令与回执，没有接入硬件，也没有模拟载荷脱离后的动力学。使用独立工作空间，沿用 `uav_base_ws` 的控制器与 `uav_precision_ws` 的视觉和任务库，两个单机项目仍可独立运行。
+**仿真**使用 ROS Noetic、PX4 SITL 和 Gazebo Classic。两架机都使用下视相机和原图中的嵌套 ArUco 板。舵机由 ROS 节点模拟命令与回执，没有接入硬件，也没有模拟载荷脱离后的动力学。双机工作空间内含视觉、码板、校位降落与外设启动代码，唯一需要叠加的项目工作空间是 `uav_base_ws`。
+
+**实机适配**在两台机载电脑上都运行 `bash start_physical.sh`，程序按 `vehicles/field/team.yaml` 中的 IP 识别机号、配置 ROS 网络、启动本机设备并配对。每台电脑有独立的 ROS Master，仅同步任务阶段与进度。两个航段都需要飞手手动解锁、切入 OFFBOARD。默认关闭任务授权，详见[双机实机部署与验收](docs/deployment.md)。已通过隔离双机接口测试，尚未进行实机飞行。
 
 [查看整轮轨迹回放](docs/results/flight.html) · [查看任务参数](src/dual_mission/config/mission.yaml) · [查看验收记录和故障测试](docs/validation.md)
+
+## 工作空间边界
+
+| 包 | 责任 |
+|---|---|
+| [dual_mission](src/dual_mission) | 双机航线、同步、地面投放、返航、仿真和实机管理 |
+| [precision_vision](src/precision_vision) | ArUco 板识别、LandingTarget 消息、图像调试和离线检测 |
+| [precision_mission](src/precision_mission) | 时刻对齐、安装外参、航点跟踪与视觉降落控制 |
+| [precision_bringup](src/precision_bringup) | 下视相机与舵机接入、降落参数、Gazebo 世界和码板纹理 |
+| 外部 `uav_base_ws` | Livox、FAST-LIO、MAVROS、控制器及相机、串口驱动 |
+
+`src` 下四个包同仓库维护、一起编译。仿真使用 PX4 SITL 和 Gazebo，实机直接调用底座的定位、飞控通信和控制器 launch 文件与预检工具。旧版工作空间升级后先重新执行一次 `bash build.sh -j6`。
 
 ## 从 WSL2 启动
 
@@ -30,13 +44,40 @@ bash start_sim.sh --gui --view both
 
 Windows 的 `F:\Projects\uav_dual_ws` 链接到 WSL2 的 `~/uav_dual_ws`，两端编辑的是同一份源码。Git、构建和测试在 Linux 主目录运行。成功后终端输出 `[SITL] PASS` 和本轮目录，Windows 直接用浏览器打开其中的 `replay.html` 即可。回放在离线状态下可拖动时间轴、切换速度、跳转到到点等待或再次解锁。
 
+## 仿真等待启动信号
+
+与 `uav_inlet_ws` 一样，默认自动开始。需要先布置窗口、录屏或观察相机时，将 [simulation.yaml](src/dual_mission/config/simulation.yaml) 顶部的 `sim_auto_start` 设为 `false`。也可以只对本轮加 `--wait-start`，无需改文件或重新编译。
+
+第一个 WSL 终端启动场景。
+
+```bash
+cd ~/uav_dual_ws
+bash start_sim.sh --gui --view both --wait-start --keep-open
+```
+
+看到 `[SITL] 等待启动` 时，双机都已连接、落地且锁桨。两路 PX4、MAVROS、Gazebo 时钟和相机继续运行，识别叠加图保持待机。控制器、协调节点和两个 pilot 尚未启动，等待不计入任务超时。
+
+同一 WSL 发行版的第二个终端执行一次启动命令。
+
+```bash
+cd ~/uav_dual_ws
+bash start_sim.sh --start
+```
+
+脚本用工作空间锁确定本轮隔离网络，经 `nsenter` 调用一次 `/dual_sim/start`（`std_srvs/Trigger`）。`success: True` 表示已受理。脚本还会重新检查两机状态与话题来源，再进入原有的起飞协同流程。返程沿用 `relaunch_delay_s`，无需第二次触发。无需 sudo 或手动设置 ROS Master。
+
+- `--auto-start` 临时覆盖配置为自动启动。两个覆盖选项互斥。旧布景配置缺少此字段时沿用自动启动。
+- `--check` 只做场景预检，始终不接受启动信号。`--start` 单独使用，不能与启动场景的参数连用。
+- 暂停 Gazebo 时先恢复仿真，等状态和相机刷新再触发。无会话、双机未就绪、重复触发都会返回失败。第一个终端可按 Ctrl+C 取消，`--keep-open` 在任务成功后保留场景。
+- 本开关只影响仿真任务。底层 `uav_ctrl` 的同名参数仍由双机程序固定为 `false`，避免单机自行解锁。
+
 ## 修改航线与时序
 
 建议将 [mission.yaml](src/dual_mission/config/mission.yaml) 和 [simulation.yaml](src/dual_mission/config/simulation.yaml) 复制到忽略版本管理的 `config/local/`，再用 `--mission` 与 `--simulation` 选择配置。修改 YAML 后无需编译。
 
 ```bash
 mkdir -p config/local
-cp -n src/dual_mission/config/*.yaml config/local/
+cp -n src/dual_mission/config/{mission,simulation}.yaml config/local/
 bash start_sim.sh --mission config/local/mission.yaml --simulation config/local/simulation.yaml --gui --view both
 ```
 
@@ -59,9 +100,9 @@ bash start_sim.sh --mission config/local/mission.yaml --simulation config/local/
 
 例如默认去程号为 1、2、3、4，其中 4 对应目标点。目标点上锁投放后，按 4、3、2、1 飞回。返程第一个点让飞机先升至目标点上方的巡航高度。每个航点都会重新申领目标时间戳，包括两次相同位置的目标。轨迹受飞控跟踪误差影响，倒序复用的是指令点及偏航角。
 
-## ROS 通信与控制权
+## 仿真 ROS 通信与控制权
 
-[协调节点](src/dual_mission/scripts/leader.py) 只发布共同阶段和执行时刻。两个 [pilot](src/dual_mission/scripts/pilot.py) 各自维护本机的控制器、相机、舵机和飞行目标。每项输入都按命名空间隔离，`/<机名>` 取 `/uav1` 或 `/uav2`。
+[协调节点](src/dual_mission/src/dual_mission/coordinator.py) 只发布共同阶段和执行时刻。两个 [pilot](src/dual_mission/scripts/pilot.py) 各自维护本机的控制器、相机、舵机和飞行目标。每项输入都按命名空间隔离，`/<机名>` 取 `/uav1` 或 `/uav2`。
 
 | 话题 | 用途 |
 |---|---|
@@ -76,21 +117,40 @@ bash start_sim.sh --mission config/local/mission.yaml --simulation config/local/
 - 到点需匹配本次受理与到达时间戳、持续稳定，且位置误差不超过 9 cm、速度不超过 0.10 m/s。任一架先到时仍保持目标心跳。两机都达标后才累计共同停留时间。
 - 目标点通过各自的 `uav_ctrl/land` 交给飞控。等待控制器 `LANDED`、飞控 `armed=false`、地面状态、锁桨之后的新定位样本、低速和投放口对位同时成立。全程没有强制上锁操作。
 - 底座控制器的 `LANDED` 是终态。确认闭合后只重建两台本机控制器，保持 PX4、MAVROS 和定位运行，保留原始坐标系。两个 pilot 确认 OFFBOARD 就绪后，协调节点提出一个共同的 ROS 解锁时刻。两机都回报这个时刻且落地状态仍有效，协调节点才发出解锁许可。收到两机实际解锁和控制器就绪反馈后才发出返航首点。
-- 回到起点上空，两路图像各自连续锁定有效板心后再开始视觉接管。两机分别校正并下降，最后由飞控落地上锁。丢码时暂停下降，超时中止。降落阈值来自 `uav_precision_ws/src/precision_bringup/config/mission.yaml` 的 `landing` 段。
+- 回到起点上空，两路图像各自连续锁定有效板心后再开始视觉接管。两机分别校正并下降，最后由飞控落地上锁。丢码时暂停下降，超时中止。降落阈值来自本仓库 [precision.yaml](src/precision_bringup/config/precision.yaml) 的 `landing` 段。
 - 运行时使用专用回环网络、进程空间和临时目录。普通终端直接连 11321 无法进入本轮 ROS 图，请使用同轮 `--view` 参数。任务异常会写明中止阶段，退出时只清理本轮仿真。
 
-## 首次搭建
+## 实机接入
 
-在 ROS Noetic、Gazebo Classic 11、已构建的 PX4 Classic SITL 环境中按从下到上的顺序构建。若两个依赖工作空间已正常构建，可以跳过前两条命令。已构建为 `full` 的底座也可直接使用。
+按[部署说明](docs/deployment.md)先构建机载依赖。首次使用时，以下命令只创建待填写的现场档案，不连接飞控。已有 `vehicles/field` 时直接编辑，重复初始化会拒绝覆盖。
+
+```bash
+cd ~/uav_dual_ws
+bash start_physical.sh --init vehicles/field
+```
+
+将同一份场地参数部署到两机。各机的局域网 IPv4 应已分配，`team.yaml` 要填两台机载电脑的 IP、串口、系统 ID 和各自的底座档案路径。日常入口会自动选择机号、配置 ROS、启动定位与外设、完成配对并管理返航时的控制器交接。无需预先执行 `export`、`roscore` 或分开启动 leader 和 pilot。
+
+| 阶段 | 两机执行相同命令 |
+|---|---|
+| 仅检查网卡与机号，不接触设备 | `bash start_physical.sh --network` |
+| 离线校验航线、控制和相机档案 | `bash start_physical.sh --validate` |
+| 无桨联检，接入设备，不进入任务 | `bash start_physical.sh --prepare` |
+| 完成实机验收并在两机授权后的正式入口 | `bash start_physical.sh` |
+
+默认场地为 `vehicles/field`，其他场地可在命令末尾传入目录。实机任务启动后会初始化闭合舵机，两个航段仍需飞手分别确认。开发机使用 `bash tests/run_physical_mock.sh --auto` 可在隔离网络中验证全流程。
+
+## 仿真首次搭建
+
+在 ROS Noetic、Gazebo Classic 11、已构建的 PX4 Classic SITL 环境中按从下到上的顺序构建。若底座已正常构建，可以跳过第一条命令。已构建为 `full` 的底座也可直接使用。
 
 ```bash
 (cd ~/uav_base_ws && bash build.sh sim)
-(cd ~/uav_precision_ws && bash build.sh -j6)
 cd ~/uav_dual_ws
 bash build.sh -j6
 bash tests/run_offline.sh
 ```
 
-本轮验证使用 `uav_base_ws@cbce150`、`uav_precision_ws@a29bf8d`、`PX4-Autopilot@8e658a6e2d`。路径可通过 `UAV_BASE_WS`、`UAV_PRECISION_WS` 和 `PX4_ROOT` 指定。需要 MAVROS、gazebo_ros、gazebo_plugins、cv_bridge、支持 ArUco 的 OpenCV、NumPy、PyYAML、允许普通用户创建 Linux 命名空间的系统、iproute2 和 util-linux。
+本轮验证使用 `uav_base_ws@635437a` 和 `PX4-Autopilot@8e658a6e2d`。路径可通过 `UAV_BASE_WS` 和 `PX4_ROOT` 指定。需要 MAVROS、gazebo_ros、gazebo_plugins、cv_bridge、支持 ArUco 的 OpenCV、NumPy、PyYAML、允许普通用户创建 Linux 命名空间的系统、iproute2 和 util-linux。
 
 WSLg 需要可用的 X/GLX，查看图像需要 `ros-noetic-rqt-image-view`。无桌面服务器可安装 Xvfb 后执行 `DUAL_VIRTUAL_SCREEN=1 bash start_sim.sh --headless`，虚拟屏幕会在本轮私有环境里启动。仿真项目没有实机自动解锁入口。联飞只同步航点与关键动作，未实现编队跟随、动力学联吊或避障。

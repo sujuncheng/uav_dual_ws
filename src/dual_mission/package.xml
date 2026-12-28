@@ -2,7 +2,7 @@
 <package format="2">
   <name>dual_mission</name>
   <version>0.1.0</version>
-  <description>Two ROS waypoint pilots, synchronized ground delivery and visual return in SITL.</description>
+  <description>Two ROS waypoint pilots, synchronized ground delivery and visual return in SITL and manually armed physical operations.</description>
   <maintainer email="uav-team@local.dev">uav_team</maintainer>
   <license>Proprietary</license>
   <buildtool_depend>catkin</buildtool_depend>
@@ -11,6 +11,13 @@
   <depend>std_msgs</depend>
   <depend>geometry_msgs</depend>
   <exec_depend>rospy</exec_depend>
+  <exec_depend>python3-rospkg</exec_depend>
+  <exec_depend>rosmaster</exec_depend>
+  <exec_depend>rosnode</exec_depend>
+  <exec_depend>rosout</exec_depend>
+  <exec_depend>rosbash</exec_depend>
+  <exec_depend>rqt_image_view</exec_depend>
+  <test_depend>nav_msgs</test_depend>
   <exec_depend>rosgraph</exec_depend>
   <exec_depend>roslaunch</exec_depend>
   <exec_depend>roslib</exec_depend>
@@ -25,9 +32,14 @@
   <exec_depend>cv_bridge</exec_depend>
   <exec_depend>uav_ctrl</exec_depend>
   <exec_depend>uav_client</exec_depend>
-  <exec_depend>precision_vision</exec_depend>
-  <exec_depend>precision_bringup</exec_depend>
-  <exec_depend>precision_mission</exec_depend>
+  <depend>precision_vision</depend>
+  <depend>precision_bringup</depend>
+  <depend>precision_mission</depend>
+  <exec_depend>uav_bringup</exec_depend>
+  <exec_depend>livox_ros_driver2</exec_depend>
+  <exec_depend>px4_realsense_bridge</exec_depend>
+  <exec_depend>rosservice</exec_depend>
+  <exec_depend>iproute2</exec_depend>
   <exec_depend>python3-numpy</exec_depend>
   <exec_depend>python3-yaml</exec_depend>
   <exec_depend>python3-opencv</exec_depend>

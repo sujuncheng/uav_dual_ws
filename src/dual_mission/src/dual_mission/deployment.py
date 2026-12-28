@@ -1,0 +1,313 @@
+"""Supervise only the local aircraft. The pilot alone owns flight and servo commands."""
+import fcntl
+from pathlib import Path
+import shutil
+import signal
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+
+import rospkg
+import rospy
+from std_msgs.msg import String
+import yaml
+
+from precision_vision.model import load_yaml
+from .lio import start_lio
+from .network import ensure_unused, local_master
+from .preflight import check_fcu, check_idle, check_platform
+from .site import load_site
+
+
+def base_workspace():
+    root = Path(rospkg.RosPack().get_path("uav_ctrl")).resolve().parents[1]
+    for item in ("scripts/vehicle.py", "scripts/check_inputs.py", "scripts/check_sensors.py"):
+        if not (root/item).is_file():
+            raise RuntimeError("需使用已构建的 uav_base_ws 源码工作空间，缺少 "+str(root/item))
+    return root
+
+
+def make_lio_profile(site, name, base, out):
+    """Stage a per-run copy without editing the original calibration."""
+    unit = site.team[name]
+    profile = (site.folder/Path(unit.get("base_vehicle", name+"/lio")).expanduser()).resolve()
+    out.mkdir()
+    for file in ("vehicle.yaml", "lidar.json", "mapping.yaml", "mavros.yaml"):
+        if not (profile/file).is_file():
+            raise ValueError("缺少底座机体档案 %s，请检查 team.yaml 的 %s.base_vehicle" % (profile/file, name))
+        shutil.copyfile(profile/file, out/file)
+    # Keep the archived profile consistent with the explicit ROS launch arguments below.
+    for file in ("vehicle.yaml", "mavros.yaml"):
+        params = load_yaml(out/file)
+        params["fcu_url"] = unit["fcu_url"]
+        if file == "mavros.yaml":
+            params["target_system_id"] = unit["target_system_id"]
+        (out/file).write_text(yaml.safe_dump(params, sort_keys=False))
+    subprocess.run([sys.executable, base/"scripts/vehicle.py", "lio", out], check=True, timeout=10)
+    return out
+
+
+def master_port(ip):
+    try:
+        with socket.create_connection((ip, 11311), timeout=.5):
+            return True
+    except OSError:
+        return False
+
+
+def communication_args(profile, unit):
+    # node.launch applies private <param> values after <rosparam>. A YAML ID alone is ineffective.
+    args = ["px4_realsense_bridge", "bridge_mavros.launch", "enable_bridge:=false",
+            "fcu_url:="+unit["fcu_url"], "tgt_system:="+str(unit["target_system_id"]),
+            "mavros_config:="+str(profile/"mavros.yaml")]
+    result = subprocess.run(["roslaunch", "--dump-params", *args], stdout=subprocess.PIPE,
+                            check=True, text=True, timeout=12)
+    params = yaml.safe_load(result.stdout)
+    for key in ("fcu_url", "target_system_id"):
+        if params.get("/mavros/"+key) != unit[key]:
+            raise RuntimeError("MAVROS 启动参数不匹配 "+key)
+    return args
+
+
+class Deployment:
+    def __init__(self, site, name):
+        self.site, self.name = site, name
+        self.peer = "uav2" if name == "uav1" else "uav1"
+        self.unit = site.team[name]
+        self.timeout = site.cfg["startup_timeout_s"]
+        self.base = base_workspace()
+        self.control = site.folder/name/"control.yaml"
+        self.log = Path(tempfile.mkdtemp(prefix="deploy_"+name+"_", dir="logs")).resolve()
+        self.processes = {}
+        self.master = self.controller = self.platform_lock = None
+        self.return_request = threading.Event()
+        self.owner = "/"+name+"/pilot"
+        self.cli = ["bash", "start_physical.sh", "--expected-profile", site.digest]
+        print("[deploy]", name, self.log)
+
+    def launch(self, key, args, visible=False):
+        if key in self.processes:
+            raise RuntimeError("Refusing duplicate process "+key)
+        with (self.log/(key+".log")).open("a") as output:
+            child = subprocess.Popen(args, start_new_session=True, stdin=subprocess.DEVNULL,
+                                     stdout=None if visible else output, stderr=subprocess.STDOUT)
+        self.processes[key] = child
+        print("[deploy] %s PID=%d" % (key, child.pid))
+        return child
+
+    def stop(self, key):
+        child = self.processes.get(key)
+        if child is None:
+            return
+        if child.poll() is None:
+            child.send_signal(signal.SIGINT)
+            child.wait(timeout=24)
+        del self.processes[key]
+
+    def healthy(self, skip=()):
+        for key, child in self.processes.items():
+            if key not in skip and child.poll() is not None:
+                raise RuntimeError("%s 意外退出 (%d)，检查 %s" % (key, child.returncode, self.log))
+
+    def wait(self, label, condition, timeout, skip=()):
+        deadline = time.monotonic()+timeout
+        print("[deploy]", label)
+        while True:
+            self.healthy(skip)
+            if condition():
+                return
+            if time.monotonic() >= deadline or rospy.is_shutdown():
+                raise RuntimeError("等待超时或 ROS 退出，"+label)
+            time.sleep(.15)
+
+    def run_check(self, key, args, timeout):
+        task = self.launch(key, args, visible=True)
+        self.wait(key, lambda: task.poll() is not None, timeout, (key,))
+        del self.processes[key]
+        if task.returncode:
+            raise RuntimeError("检查失败 "+key)
+
+    def master_ready(self):
+        if not master_port(self.unit["ip"]):
+            return False
+        self.master = local_master(self.site, self.name)
+        return self.master.hasParam("/run_id")
+
+    def start_master(self):
+        if not master_port(self.unit["ip"]):
+            self.launch("roscore", ["roscore", "-p", "11311"])
+        self.wait("本机独立 ROS Master", self.master_ready, 15)
+        for node in ("/mavros", "/uav_ctrl_node", "/uav_cam_node", "/uav_servo_serial",
+                     "/precision_vision", "/laserMapping", "/px4_realsense_bridge_node", self.owner):
+            ensure_unused(self.master, node)
+        if self.name == "uav1":
+            ensure_unused(self.master, "/leader")
+        pubs = dict(self.master.getSystemState()[0])
+        for topic in ("/mavros/state", "/Odometry", "/mavros/odometry/out", "/uav_ctrl/state",
+                      "/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_vel", "/uav_ctrl/goal_heartbeat",
+                      "/uav_servo/command", "/precision/enable_vision", "/precision/phase",
+                      "/mavros/setpoint_raw/local", "/mavros/setpoint_position/local",
+                      "/mavros/setpoint_velocity/cmd_vel", "/mavros/setpoint_velocity/cmd_vel_unstamped"):
+            if pubs.get(topic):
+                raise RuntimeError("存在其他本机控制或设备进程 "+topic)
+        rospy.init_node("dual_bringup", argv=[sys.argv[0]], anonymous=True, disable_signals=True)
+
+    def published(self, *topics):
+        pubs = dict(self.master.getSystemState()[0])
+        return all(pubs.get(t) for t in topics)
+
+    def start_controller(self, returning=False):
+        if load_site(self.site.folder).digest != self.site.digest:
+            raise RuntimeError("实机参数在运行中发生变化")
+        ensure_unused(self.master, "/uav_ctrl_node")
+        check_fcu(self.master, self.site, self.name)
+        self.run_check("inputs", [sys.executable, self.base/"scripts/check_inputs.py", "physical",
+                                  self.control], 18)
+        check_idle(controller_only=True)
+        self.launch("controller", ["roslaunch", "--wait", "uav_ctrl", "ctrl.launch",
+                                   "config_file:="+str(self.control), "if_physical:=true",
+                                   "use_ext_odom:=true", "sim_auto_start:=false"])
+        self.wait("底座控制器", lambda: self.published("/uav_ctrl/state", "/uav_ctrl/localization_status",
+                                                   "/mavros/setpoint_raw/local", "/uav_ctrl/ready"), 20)
+        current = check_platform(self.site, self.name, peripherals=returning,
+                                 owner=self.owner if returning else None)
+        if current == self.controller:
+            raise RuntimeError("控制器会话未更新")
+        self.controller = current
+
+    def start_platform(self):
+        profile = make_lio_profile(self.site, self.name, self.base, self.log/"lio")
+        self.run_check("drivers", ["rosrun", "precision_bringup", "peripherals.py", "--physical",
+                                   "--check-only", self.site.folder/self.name/"vehicle.yaml",
+                                   self.site.folder/"precision.yaml"], 15)
+        communication = communication_args(profile, self.unit)
+        self.start_master()
+        start_lio(self, profile, communication)
+        self.wait("MAVROS、FAST-LIO 与里程计桥接", lambda: self.published(
+            "/mavros/state", "/mavros/extended_state", "/Odometry", "/mavros/odometry/out"), self.timeout)
+        self.start_controller()
+        self.launch("peripherals", self.cli+["--peripherals", self.name, self.site.folder])
+        self.wait("相机、视觉与舵机串口桥", lambda: self.published(
+            "/usb_cam/image_raw", "/usb_cam/camera_info", "/precision/camera_ready",
+            "/precision/target", "/uav_servo/ack"), 45)
+        check_idle(timeout=20.)
+        if check_platform(self.site, self.name) != self.controller:
+            raise RuntimeError("本机控制器已变更")
+
+    def pair(self, prepare):
+        self.wait("对机 "+self.peer+" 的 ROS Master", lambda: master_port(self.site.team[self.peer]["ip"]),
+                  self.timeout)
+        receipt = self.log/"session"
+        args = self.cli+["--check-pair", self.name, self.site.folder]
+        if not prepare:
+            args += ["--session-file", receipt]
+        self.run_check("pair", args, self.timeout+30)
+        if prepare:
+            print("[deploy] 联检通过，未启动任务或发送舵机指令")
+            return None
+        token = receipt.read_text()
+        print("[deploy] 双机批次", self.site.authorize(token))
+        return token
+
+    def observe(self, msg):
+        if msg._connection_header.get("callerid") == self.owner and msg.data == "REPLACE_CONTROLLER":
+            self.return_request.set()
+
+    def handover(self):
+        # Only our pilot asks, after both CLOSE acknowledgements. Require independent ground evidence.
+        self.healthy()
+        if check_platform(self.site, self.name, owner=self.owner) != self.controller:
+            raise RuntimeError("拒绝更换其他控制器")
+        check_idle(controller_only=True)
+        state = rospy.wait_for_message("/uav_ctrl/state", String, timeout=2.)
+        if state._connection_header.get("callerid") != "/uav_ctrl_node" or state.data != "LANDED":
+            raise RuntimeError("未确认本机控制器已进入 LANDED")
+        self.healthy()
+        print("[deploy] 确认落地锁桨，保留定位与通信，仅更换本次启动的控制器")
+        self.stop("controller")
+        self.start_controller(returning=True)
+
+    def flight(self, token):
+        check_idle()
+        if check_platform(self.site, self.name) != self.controller:
+            raise RuntimeError("本机控制器已变更")
+        subscription = rospy.Subscriber("/precision/phase", String, self.observe, queue_size=5)
+        try:
+            tasks = [self.launch("pilot", self.cli+["--pilot", self.name, self.site.folder, token], True)]
+            if self.name == "uav1":
+                tasks.append(self.launch("leader", self.cli+["--leader", self.site.folder, token], True))
+            replaced = False
+            while True:
+                self.healthy(("pilot", "leader"))
+                codes = [task.poll() for task in tasks]
+                if any(code not in (None, 0) for code in codes) or rospy.is_shutdown():
+                    raise RuntimeError("双机任务异常结束，请核对两机状态")
+                if all(code == 0 for code in codes):
+                    if not replaced:
+                        raise RuntimeError("任务缺少返航控制器交接")
+                    print("[deploy] 本机任务完成")
+                    return
+                if not replaced and self.return_request.is_set():
+                    self.handover()
+                    replaced = True
+                time.sleep(.05)
+        finally:
+            subscription.unregister()
+
+    def shutdown(self):
+        try:
+            for key in ("leader", "pilot", "pair", "inputs", "sensors", "drivers"):
+                self.stop(key)
+            if "controller" in self.processes or ("lio" in self.processes and
+                                                  self.processes["lio"].poll() is None):
+                # Never dismantle the physical control stack with missing/airborne telemetry.
+                check_idle(timeout=4., controller_only=True)
+                if self.controller and self.processes.get("controller") and (
+                        self.processes["controller"].poll() is None and
+                        self.master.lookupNode("/uav_ctrl_node") != self.controller):
+                    raise RuntimeError("本机控制器所有权已变更")
+            self.stop("peripherals")
+            self.stop("controller")
+            if "mavros" in self.processes or "lio" in self.processes:
+                ensure_unused(self.master, "/uav_ctrl_node")
+            self.stop("lio")
+            self.stop("livox")
+            self.stop("mavros")
+            self.stop("roscore")
+        except Exception:
+            live = {k: p.pid for k, p in self.processes.items() if p.poll() is None}
+            print("[deploy] 未能确认安全退出，请飞手接管并核查。保留进程", live, "日志", self.log,
+                  file=sys.stderr)
+            raise
+        finally:
+            if self.platform_lock is not None:
+                self.platform_lock.close()
+            if rospy.core.is_initialized():
+                rospy.signal_shutdown("Local deployment finished")
+
+
+def deploy(site, name, prepare=False):
+    if not prepare:
+        site.require_verified()
+
+    def interrupt(_signal, _frame):
+        raise KeyboardInterrupt
+
+    with (Path("logs")/("deploy_"+name+".lock")).open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        app = Deployment(site, name)
+        for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+            signal.signal(sig, interrupt)
+        try:
+            app.start_platform()
+            token = app.pair(prepare)
+            if not prepare:
+                app.flight(token)
+        finally:
+            for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
+                signal.signal(sig, signal.SIG_IGN)
+            app.shutdown()
+    return 0

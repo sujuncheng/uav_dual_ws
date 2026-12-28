@@ -1,0 +1,19 @@
+material UavPrecision/Board524
+{
+  technique
+  {
+    pass
+    {
+      lighting off
+      cull_hardware none
+      cull_software none
+      texture_unit
+      {
+        texture aruco.png
+        tex_address_mode clamp
+        filtering anisotropic
+        max_anisotropy 8
+      }
+    }
+  }
+}
