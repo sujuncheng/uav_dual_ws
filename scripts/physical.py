@@ -8,6 +8,7 @@ import sys
 
 # rospy caches the namespace at import time. Only import ROS modules after configure().
 from dual_mission.bootstrap import NAMES, configure, validation_vehicle
+from dual_mission.config_paths import physical_folder
 
 
 def parse():
@@ -23,8 +24,8 @@ def parse():
         modes.add_argument("--"+mode, action="store_const", const=mode, dest="mode", help=help_text)
     for mode in ("controller", "peripherals", "check", "check-pair", "pilot"):
         modes.add_argument("--"+mode, choices=NAMES, metavar="UAV", help="分步调试，机号须匹配本机 IP")
-    parser.add_argument("folder", nargs="?", default=Path("vehicles/field"), type=Path,
-                        help="场地目录，默认 vehicles/field")
+    parser.add_argument("folder", nargs="?", type=Path,
+                        help="场地目录，默认 config/local/physical，兼容旧 vehicles/field")
     parser.add_argument("run", nargs="?", help="仅 --pilot 和 --leader 需要的相同批次名")
     parser.add_argument("--local", choices=NAMES, help="仅供 --validate，离线只核查指定机号的相机档案")
     parser.add_argument("--session-file", type=Path, help=argparse.SUPPRESS)
@@ -56,6 +57,13 @@ def start_controller(site, name, master):
 
 def main():
     args = parse()
+    if args.folder is None:
+        args.folder = physical_folder()
+    if args.mode != "init":
+        print("[physical] 场地档案", args.folder.resolve())
+        if not (args.folder/"team.yaml").is_file():
+            raise ValueError("找不到 %s，请先运行 bash init_local_config.sh 或指定完整场地目录" %
+                             (args.folder/"team.yaml"))
     if args.mode not in ("init", "validate"):
         requested = args.controller or args.peripherals or args.check or args.check_pair or args.pilot
         if args.mode == "leader":

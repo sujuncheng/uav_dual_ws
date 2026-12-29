@@ -30,6 +30,8 @@ def inspect_graphs(masters):
         check(pubs.get("/uav2/progress") == ["/uav2/pilot"], "Missing peer progress")
         check(bool(pubs.get("/uav1/progress")) == (name == "uav1"), "Unexpected uav1 export")
         check(pubs.get("/uav_ctrl/cmd_pose") == ["/"+name+"/pilot"], "Foreign flight publisher")
+        check(pubs.get("/uav_ctrl/cmd_pose_ref") == ["/"+name+"/pilot"], "Foreign position stream")
+        check(not pubs.get("/uav_ctrl/cmd_vel"), "Unexpected velocity publisher")
         check(pubs.get("/uav_servo/command") == ["/"+name+"/pilot"], "Foreign servo publisher")
         check(pubs.get("/mavros/setpoint_raw/local") == ["/uav_ctrl_node"], "Foreign controller")
 
@@ -128,7 +130,8 @@ def main(other, run, mode):
     for name in NAMES:
         check("双向通信通过" in (run/(name+"_pair.log")).read_text(), "Pair diagnostic failed")
         check("servo (" not in (run/(name+"_uav_servo_serial.log")).read_text(), "Servo output in check")
-        check("/uav_ctrl/cmd_pose" not in dict(masters[name].getSystemState()[0]), "Flight output in check")
+        check(not set(dict(masters[name].getSystemState()[0])).intersection(
+            {"/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_pose_ref", "/uav_ctrl/cmd_vel"}), "Flight output in check")
     team.write_text(verified)
     print("[mock] unverified flight rejected, both non-actuating field diagnostics PASS")
     pilots = [launch(n, "pilot", *entry, "--pilot", n, folder, "bench") for n in NAMES]
@@ -243,11 +246,24 @@ def verify_result(site, path, run, controllers=None):
         check([s for s in servo if s.startswith("servo ")] == ["servo (90, 90, 90)", "servo "+opened,
                                                                "servo (90, 90, 90)"], "Wrong local servo sequence")
         if controllers:
-            log = (run/(name+"_mavros.log")).read_text().splitlines()
-            land = [tuple(map(float, s.split()[2:])) for s in log if s.startswith("land request")]
-            check(len(land) == 2 and abs(land[1][0]-(.14 if name == "uav1" else -.14)) < .04
-                  and abs(land[1][1]+.06) < .04, "Did not land on fixed bench target")
+            fcu_log = run/(name+"_mavros.log")
             check(controllers[name].poll() is None, "Mission stopped the external controller")
+        else:
+            fcu_log, = [p for p in Path("logs").glob("deploy_"+name+"_*/lio.log")
+                        if (p.parent/"pilot.log").exists()]
+        log = fcu_log.read_text().splitlines()
+        land = [tuple(map(float, s.split()[2:])) for s in log if s.startswith("land request")]
+        check(len(land) == 2 and abs(land[1][0]-(.14 if name == "uav1" else -.14)) < .04
+              and abs(land[1][1]+.06) < .04, "Did not land on fixed bench target")
+        check(abs(land[1][2]-site.landing["handoff_height_m"]) <= .05 and
+              abs(land[1][3]-12.) < 2., "Unexpected pad-relative height or approach yaw")
+        free, = [i for i, s in enumerate(log) if s.startswith("free yaw at")]
+        check(log.index("phase ALIGN") < free < log.index("phase HANDOFF") and
+              "invalid free-yaw output" not in log, "Controller did not release yaw while holding XYZ")
+        check([s for s in log if s in ("phase PAD_LOCKED", "phase ALIGN", "phase DESCEND",
+                                       "phase SETTLE", "phase HANDOFF", "phase HOME_LOCKED")] ==
+              ["phase PAD_LOCKED", "phase ALIGN", "phase DESCEND", "phase SETTLE",
+               "phase HANDOFF", "phase HOME_LOCKED"], "Unexpected landing sequence")
         for stage in ("MANUAL_OUT", "MANUAL_BACK"):
             check(any(e.get("vehicle") == name and e["stage"] == stage and e["event"] == "READY"
                       for e in events), "Skipped manual readiness")

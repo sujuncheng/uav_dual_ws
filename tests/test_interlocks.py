@@ -4,7 +4,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
-from mavros_msgs.msg import State, ExtendedState
+from mavros_msgs.msg import State, ExtendedState, SysStatus
 from rospy import Time
 from precision_mission.link import StopMission
 
@@ -14,6 +14,45 @@ from dual_mission.msg import Step
 
 
 class TestGround(unittest.TestCase):
+    @patch("dual_mission.aircraft.now", return_value=41.)
+    def test_joint_arm_requires_new_px4_health_on_each_leg(self, _now):
+        io = Aircraft.__new__(Aircraft)
+        io.ctrl, io.sync, io.ground_check = Mock(), Mock(), Mock()
+        io.sync.name, io.sync.fault = "uav2", "none"
+        io.connected = Mock(return_value=True)
+        io.fcu_state = Mock(return_value=State(connected=True, mode="OFFBOARD"))
+        io.offboard_at = 40.7
+        battery, prearm = 1 << 25, 1 << 28
+        status = SysStatus(sensors_present=battery, sensors_enabled=battery,
+                           sensors_health=battery | prearm)
+        io.get = Mock(return_value=status)
+        for stamp in (40., 40.7, 41.09):
+            status.header.stamp = Time.from_sec(stamp)
+            self.assertFalse(io.can_arm(True))
+        status.header.stamp = Time.from_sec(40.9)
+        self.assertTrue(io.can_arm(True))
+        io.get.assert_called_with("system_status", .65)
+        io.get.return_value = None
+        self.assertFalse(io.can_arm(True))
+        io.get.return_value = status
+        io.fcu_state.return_value.mode = "AUTO.LOITER"
+        self.assertFalse(io.can_arm(True))
+        io.fcu_state.return_value.mode = "OFFBOARD"
+        status.sensors_health = battery
+        self.assertFalse(io.can_arm(False))
+        status.sensors_health |= prearm
+        self.assertTrue(io.can_arm(False))
+        for key in ("sensors_present", "sensors_enabled", "sensors_health"):
+            old = getattr(status, key)
+            setattr(status, key, old & ~battery)
+            with self.assertRaisesRegex(StopMission, "battery unhealthy"):
+                io.can_arm(True)
+            setattr(status, key, old)
+        io.sync.fault, io.sync.stage = "no_health", "OFFBOARD_BACK"
+        with self.assertRaisesRegex(StopMission, "battery unhealthy"):
+            io.can_arm(True)
+        self.assertEqual(status.sensors_health, battery | prearm)
+
     def test_require_post_disarm_samples_in_ros_time(self):
         fcu = State()
         fcu.header.stamp = Time.from_sec(46.5)

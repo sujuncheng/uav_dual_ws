@@ -3,6 +3,9 @@ std_msgs/Header header
 bool detected
 bool metric_valid
 int32[] ids
+# Measured raw (u,v) pairs in ids order, 4 canonical ArUco corners per id.
+# Present only for a valid metric observation. Never contains inferred tags.
+float64[] corners_px
 # Image coordinates in pixels. du/dv = target minus calibrated principal point
 # (or the geometric image centre if uncalibrated). Right/down are positive.
 float64 u

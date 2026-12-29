@@ -52,6 +52,10 @@ class Pose:
         r = self.rotation
         return math.degrees(math.atan2(r[1, 0], r[0, 0]))
 
+    @property
+    def tilt_deg(self):
+        return math.degrees(math.acos(float(np.clip(self.rotation[2, 2], -1., 1.))))
+
     @classmethod
     def from_msg(cls, msg):
         pos, att = msg.pose.position, msg.pose.orientation
@@ -62,6 +66,15 @@ class Pose:
                 not np.isfinite(xyz).all() or not 0.97 <= np.linalg.norm(q) <= 1.03):
             raise ValueError("Invalid map pose")
         return cls(stamp, xyz, q)
+
+
+def wrap_deg(degrees):
+    return (degrees + 180.) % 360. - 180.
+
+
+def pose_jump(before, after, limits):
+    return (np.linalg.norm(after.xyz - before.xyz) > limits["max_pose_step_m"] or
+            abs(wrap_deg(after.yaw_deg - before.yaw_deg)) > limits["max_yaw_step_deg"])
 
 
 def pose_at(history, stamp, max_skew=0.055):

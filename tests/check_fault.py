@@ -16,7 +16,9 @@ def verify(run, fault):
     stage, symptom = {
         "link_loss": ("OUT_2", "uav2 did not enter"),
         "no_ack": ("RELEASE", "Servo ACK missing"),
+        "no_health": ("OFFBOARD_BACK", "PX4 battery unhealthy"),
         "no_sync": ("SYNC_BACK", "Missing joint arming confirmation"),
+        "ref_loss": ("VISUAL_LAND", "Lost POSE_REF"),
         "no_pad": ("ACQUIRE", "No stable landing pad"),
     }[fault]
     last = events[-1]
@@ -33,7 +35,26 @@ def verify(run, fault):
         require(all(e["event"] not in ("velocity", "bad_command", "bad_image") for e in mine),
                 name+" continued after "+fault)
         require(any(e.get("value") == "ABORT" for e in mine), "missing local abort")
-        if fault == "link_loss":
+        refs = [e for e in mine if e["event"] == "reference"]
+        if fault != "ref_loss":
+            require(not refs and "POSE_REF" not in states, name+" premature reference")
+        if fault == "ref_loss":
+            require(len(goals) == 2*count and refs and states.count("POSE_REF") == 1 and
+                    states.count("LANDING") == 1 and
+                    not any(e.get("value") == "LAND_HOME" for e in mine),
+                    name+" skipped approach, resumed, or landed after stream loss")
+            if name == "uav2":
+                require(any(e["yaw"] is None for e in refs) and
+                        refs[-1]["xyz"][2] < refs[0]["xyz"][2]-.03, "no real descent before cutoff")
+                require(states[-1] == "HOVER" and "Position reference expired" in
+                        (run/"uav2_back.log").read_text(), "uav2 watchdog did not hold")
+                hold = [e["t"] for e in mine if e["event"] == "controller" and e["value"] == "HOVER"][-1]
+                require(refs[-1]["t"] < hold, "uav2 resumed after fallback")
+                summary["stream_cut"] = dict(vehicle=name, last_reference_s=refs[-1]["t"],
+                                             fallback_s=hold, last_reference_z_m=refs[-1]["xyz"][2])
+            else:
+                require(states[-1] == "PAUSED", "peer did not abort its reference stream")
+        elif fault == "link_loss":
             require(len(goals) == 2 and states[-1] == "PAUSED" and len(servos) == 1 and not servos[0]["opened"],
                     name+" did not pause at second goal")
         elif fault == "no_ack":
@@ -41,11 +62,11 @@ def verify(run, fault):
                     [e["opened"] for e in servos] == [False, True] and
                     servos[-1]["ack"] == (name == "uav1") and not servos[-1]["state"]["fcu"][1] and
                     not any(e.get("value") == "ARM_BACK" for e in mine), "retry or unexpected takeoff")
-        elif fault == "no_sync":
+        elif fault in ("no_sync", "no_health"):
             require(len(goals) == count and len(servos) == 3 and not servos[-1]["opened"] and
                     len([e for e in mine if e["event"] == "arm_request"]) == 1 and
                     [e for e in mine if e["event"] == "fcu"][-1]["value"][1] is False and
-                    states[-1] == "WAIT_OFFBOARD", name+" armed without peer time confirmation")
+                    states[-1] == "WAIT_OFFBOARD", name+" armed without joint readiness")
         else:
             pads = [e for e in mine if e["event"] == "pad"]
             require(len(pads) == (1 if name == "uav1" else 0) and
@@ -60,7 +81,7 @@ def verify(run, fault):
             open_commands=sum(s["opened"] for s in servos),
             confirmed_opens=sum(s["opened"] and s["ack"] for s in servos),
             valid_camera_frames=len(images),
-            visual_commands=sum(e["event"] == "velocity" for e in mine))
+            visual_commands=len(refs))
     (run/"fault_result.json").write_text(json.dumps(summary, indent=2)+"\n")
     print("[SITL] fault passed", fault, last["reason"])
 

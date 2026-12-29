@@ -4,10 +4,9 @@ import socket
 from pathlib import Path
 
 import rosgraph
-import rospkg
 import rospy
 
-from .plan import load_plan, NAMES
+from .plan import load_run, NAMES
 
 
 def session():
@@ -23,9 +22,8 @@ def session():
         if (rospy.get_param(prefix+"target_system_id") != i+1 or
                 rospy.get_param(prefix+"fcu_url") != "udp://:%d@127.0.0.1:%d" % (14540+i, 14580+i)):
             raise RuntimeError("Wrong MAVROS connection on " + name)
-    packages = rospkg.RosPack()
-    ctrl = Path(packages.get_path("uav_ctrl"))/"config/uav_ctrl.yaml"
-    cfg, routes, landing = load_plan(run/"mission.yaml", packages.get_path("precision_bringup"), ctrl)
+    ctrl = run/"config/control.yaml"
+    cfg, routes, landing = load_run(run)
     return run, cfg, routes, landing, ctrl
 
 
@@ -37,7 +35,7 @@ def remaps(name):
         "mavros": "state extended_state local_position/pose local_position/velocity_local "
                   "setpoint_raw/local cmd/land set_mode cmd/arming param/set",
         "uav_ctrl": "state ready arrived accepted_stamp reached_stamp rejected_stamp cancelled_stamp "
-                    "localization_status bridge_delay hover resume land cmd_pose cmd_vel goal_heartbeat",
+                    "localization_status bridge_delay hover resume land cmd_pose cmd_pose_ref cmd_vel goal_heartbeat",
         "precision": "camera_ready phase enable_vision target pad_map debug_image",
         "uav_servo": "command ack",
     }

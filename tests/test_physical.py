@@ -1,5 +1,6 @@
 from pathlib import Path
 import shutil
+import threading
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
@@ -103,9 +104,26 @@ class TestSite(unittest.TestCase):
         site = load_site(self.folder, "uav1")
         self.assertEqual(site.landing["handoff_height_m"], .4)
 
+    def test_legacy_velocity_fields_do_not_change_the_stream_or_force_yaw(self):
+        file = self.folder/"precision.yaml"
+        cfg = read(file)
+        for name in ("align_yaw", "max_sample_gap_s", "max_yaw_rate_deg_s", "stable_poses",
+                     "acquire_max_speed_mps", "max_tilt_deg", "yaw_offset_deg", "max_pose_step_m"):
+            cfg["landing"].pop(name)
+        cfg["landing"].update(kp_xy=.8, damping_xy=.3, ki_xy=.2, loss_timeout_s=3.)
+        save(file, cfg)
+        landing = load_site(self.folder, "uav1").landing
+        self.assertFalse(landing["align_yaw"])
+        self.assertEqual(landing["max_sample_gap_s"], .35)
+        self.assertFalse({"kp_xy", "ki_xy", "damping_xy", "loss_timeout_s"} & set(landing))
+
     def test_invalid_sampling_parameters_refused(self):
         for key, value in (("min_frames", 2), ("max_pose_skew_s", .4), ("max_scatter_m", .7),
-                           ("sample_window_s", 14), ("min_sample_span_s", 3.1), ("stable_s", -.1)):
+                           ("sample_window_s", 14), ("min_sample_span_s", 3.1), ("stable_s", -.1),
+                           ("max_sample_gap_s", .01), ("align_yaw", "false"), ("stable_poses", True),
+                           ("max_pose_step_m", -1.), ("max_yaw_step_deg", 360.),
+                           ("yaw_tolerance_deg", 0.), ("max_tilt_deg", float("nan")),
+                           ("track_max_speed_mps", 0.), ("max_yaw_rate_deg_s", 100.)):
             original = (self.folder/"precision.yaml").read_text()
             self.change("precision.yaml", "landing."+key, value)
             with self.subTest(key=key), self.assertRaises(ValueError):
@@ -120,6 +138,8 @@ class TestSite(unittest.TestCase):
             ("uav1/control.yaml", "use_ext_odom", False),
             ("uav1/control.yaml", "sim_auto_start", True),
             ("uav2/control.yaml", "geofence.x_max", 1.0),
+            ("uav1/control.yaml", "pose_timeout", 0.),
+            ("uav1/control.yaml", "max_carrot_dist", -.1),
             ("uav2/lio/camera/intrinsics.yaml", "camera_name", "simulated_camera"),
             ("uav1/vehicle.yaml", "environment", "sim"),
             ("uav2/vehicle.yaml", "camera", {"calibration_file": "camera.yaml"}),
@@ -175,6 +195,8 @@ class TestManualHandover(unittest.TestCase):
         io = PhysicalAircraft.__new__(PhysicalAircraft)
         io.ctrl = Mock()
         io.data = {}
+        io._pose_lock = threading.Lock()
+        io.last_reference = None
         io.monitor_ground = False
         io.connected = Mock(return_value=True)
         io.on_ground = Mock(return_value=True)

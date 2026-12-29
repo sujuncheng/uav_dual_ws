@@ -2,9 +2,45 @@
 
 使用 WSL2 Ubuntu 20.04、ROS Noetic、MAVROS 1.20.1、PX4 `8e658a6e2d`、Gazebo Classic 11.15.1 和 OpenCV 4.13.0。以下时间均来自仿真时钟。本页报告的是指定配置的仿真测量，每次运行的误差和时序会有变化。
 
+## 本地配置回归
+
+2026-12-29 在没有 `build`、`devel`、`config/local` 或 `vehicles/field` 的源码副本中，先执行 `bash init_local_config.sh --show` 确认未写文件，再初始化 13 个 YAML 并编译安装。默认和自定义两轮均未指定 `--mission` 或 `--simulation`。
+
+| 工况 | 读取与运行结果 |
+|---|---|
+| 默认本地配置 | 两机读取 848×480 的仿真相机配置并完成全程，返航落地水平误差为 36.6 / 14.9 mm |
+| 自定义本地配置 | 仅改测试副本中的 6 份仿真配置。两路实际 `CameraInfo` 均为 960×540、焦距 520 px，两个控制器的 `cruise_speed_xy` 均为 0.51 m/s。仿真按 `sim_auto_start: false` 等待触发 |
+| 等待期间修改文件 | 在上轮等待时将测试副本的 6 份仿真 YAML 暂时替换为无法解析的内容。触发后两机仍按启动时的 0.77 m 码板、6.25 秒再起飞等待和 0.44 m 移交高度完成任务。各记录 11 帧，落地水平误差为 41.4 / 35.9 mm，验收和回放通过。测试后恢复副本 |
+| 命令行临时覆盖 | 用 `--mission docs/results/variant.yaml` 和 `--simulation` 切换航线与场景，用 `--auto-start` 覆盖等待开关。其余四份配置仍取自本机。两机完成飞行，落地水平误差为 9.3 / 19.1 mm |
+
+本轮 119 项离线测试均通过。[初始化与路径测试](../tests/test_local_config.py)覆盖新机、重复执行、旧档案迁移、断链、缺项、场地授权和快照隔离。[场景测试](../tests/test_scene.py)同时核对实际生成的相机和码板模型。自动和分步两种实机入口均通过隔离的双机网络模拟测试，未连接硬件。
+
 ## 固定落点回归
 
-2026-12-29 使用 `uav_base_ws@18b64b7` 验证新版。前三次任务使用默认航线，第四次更换航点、镜头和投放口偏移等参数。每架机各发布一次 `pad_map`，两机都在下发第一条速度指令前关闭识别。锁点误差对比本机估算的 XY 与仿真设置的码板偏移。落地误差按 Gazebo 中落地后的机体中心与各自板心计算。表内双机数值均按 1 号机、2 号机排列。
+2026-12-29 在包含 `uav_base_ws@b1b1cf5` 的环境中验证 `cmd_pose_ref`。表中两机数值按 1 号机、2 号机排列。锁点误差比较本机 `map` 解算值和预设板心偏移。落地误差比较 Gazebo 最后记录的机体中心与码板中心。两项都是水平距离。
+
+[交互回放](results/pose_ref_flight.html) · [四路相机窗口](images/pose_ref_align.png) · [故障记录](results/pose_ref_faults.json)
+
+| 工况 | 有效帧数 | 锁点误差 | 参考航向 | 落地误差 | 最小间距 |
+|---|---|---|---|---|---|
+| [无窗口默认航线](results/pose_ref_headless.json) | 8 / 8 | 9.6 / 9.5 mm | 19.86° / −15.36° | 29.7 / 19.1 mm | 2.777 m |
+| [第二套航线和安装偏移](results/pose_ref_variant.json) | 8 / 8 | 6.5 / 9.1 mm | 19.74° / −15.48° | 12.2 / 23.3 mm | 2.766 m |
+| [Gazebo 与四路 rqt](results/pose_ref_gui.json) | 8 / 8 | 6.7 / 7.1 mm | 19.85° / −15.38° | 26.8 / 23.0 mm | 2.781 m |
+
+无窗口默认航线使用新增的仿真解锁前检查。两机锁点均用 8 帧，覆盖 0.70 秒，返程解锁请求相差 4 ms。首次降高时两架机的真实仿真航向为 20.15° 和 −15.05°，两路位置参考平均约 24.5 Hz，最大间隔均为 44 ms。使用 `DUAL_KEEP_ULOG=1` 留存本轮两架机的四份 PX4 飞行日志，检查到所有 `battery_status` 样本均为 `connected=1`、`warning=0`。各项故障分别在独立仿真中注入。搭建与运行命令见[运行测试](#运行测试)。
+
+图形任务中两机在 80.556 s 和 80.568 s 进入 `PAD_LOCKED`，80.908 s 和 80.900 s 进入 `POSE_REF`。控制器依次经过 `POSE_CTRL → PAUSED → HOVER → POSE_REF → LANDING → LANDED`，全程未发速度命令。进入下降后释放偏航角，最后按锁定板面上方 0.40 m 进入稳定等待。两机分别发送 274 和 249 条位置参考，最大消息时间戳间隔为 48 和 44 ms，最后均确认锁桨。
+
+此轮图形任务的码板设定角度为 20° 和 −15°，释放偏航角时 Gazebo 记录的机体实际航向为 20.14° 和 −15.08°。两机估计的板面高度都约为本机 `map` 的 −0.057 m，因此 `cmd_pose_ref` 移交前的 Z 约为 0.343 m。现场查看记录时，应将该值与本机 `pad_map.z` 相减，再与 `handoff_height_m` 比较。
+
+- **参考断流**。`ref_loss` 在 2 号机进入下降并实际发出降低 Z 的参考后停止向底座递送消息。底座记录超时。2 号机最后一条参考位于 83.300 s，83.640 s 观测到 `HOVER`。1 号机进入 `PAUSED`，双方未恢复旧参考、未发起返航 LAND。此时两机仍在空中，测试结束后退出仿真。
+- **缺码和同步故障**。拿掉 2 号机的码板后，1 号机单独锁点也不会推进，双方停在 `ACQUIRE`。断开协同、丢失舵机回执、缺少二次解锁确认分别在 `OUT_2`、`RELEASE`、`SYNC_BACK` 中止。
+- **返航解锁前的健康检查**。一次额外复测中，1 号机 PX4 报告 `Battery unhealthy` 并拒绝第二次解锁。这次没有保留 ULog，无法确定触发电池告警的根因。现在仿真在每次进入 OFFBOARD 后要求有时间戳晚于本轮请求、接收年龄和时间戳年龄都不超过 0.65 秒的 `mavros/sys_status`。电池必须存在、启用且健康，飞控还要给出 `PREARM_CHECK` 就绪。两机均满足才进入同步，发送时再次复核。`no_health` 仅在 2 号机任务节点本地模拟电池异常。实测在 `OFFBOARD_BACK` 中止，两机分别只发过一次去程解锁请求，均保持锁桨。测试不关闭飞控检查，不能排除最后一次检查之后的状态变化。
+- **模拟实机**。自动与分步启动都使用两个隔离网络、两个 ROS Master、真实底座控制器和实际视觉节点。两套相机档案不同。有效图像与空白帧交替，锁点后只发空白帧。检查两次人工就绪、各投放一次、返航时的固定板心和航向、移交高度、三轴位置输出与零速度前馈、释放偏航和最终上锁。飞控、定位、相机和舵机为测试替身。此处没有真实设备或实飞数据。
+
+## 历史基线 · 固定落点速度控制
+
+2026-12-29 使用 `uav_base_ws@18b64b7` 验证上一版。前三次任务使用默认航线，第四次更换航点、镜头和投放口偏移等参数。每架机各发布一次 `pad_map`，两机都在下发第一条速度指令前关闭识别。锁点误差对比本机估算的 XY 与仿真设置的码板偏移。落地误差按 Gazebo 中落地后的机体中心与各自板心计算。表内双机数值均按 1 号机、2 号机排列。
 
 | 工况 | 有效同步帧 | 锁点误差 | 落地误差 | 最小间距 |
 |---|---|---|---|---|
@@ -23,7 +59,7 @@
 
 本节的回放、图像和数值保留了修改前的运行结果，供对比使用。现行流程见上方[固定落点回归](#固定落点回归)。
 
-[直接回放](results/flight.html) · [逐阶段记录](results/gui_events.jsonl) · [验收值](results/gui.json) · [相机内参和来源](results/gui_field.json) · [四个 rqt 订阅关系](results/gui_topics.json)
+[原图形窗口](images/landing_windows.png) · [直接回放](results/flight.html) · [逐阶段记录](results/gui_events.jsonl) · [验收值](results/gui.json) · [相机内参和来源](results/gui_field.json) · [四个 rqt 订阅关系](results/gui_topics.json)
 
 [![两条去程航线及相机待机画面](images/route_windows.png)](images/route_windows.png)
 
@@ -78,6 +114,7 @@
 
 ```bash
 cd ~/uav_dual_ws
+bash init_local_config.sh
 bash build.sh -j6
 bash tests/run_offline.sh
 bash tests/run_sitl.sh
@@ -89,10 +126,10 @@ python3 tests/check_shutdown.py
 # 双机实机接口模拟，无串口和真实飞控
 bash tests/run_physical_mock.sh --auto
 bash tests/run_physical_mock.sh
-bash start_sim.sh --headless --mission docs/results/variant.yaml
+bash start_sim.sh --headless --auto-start --mission docs/results/variant.yaml
 ```
 
-离线测试覆盖航线、几何、参数、遮挡、协同状态、时钟、地面联锁、网络机号、底座启动参数和异常退出保护。没有 PX4 模型目录时会跳过两个模型测试。完整仿真套件逐项创建新环境。单独验证某项时可以执行 `bash tests/run_sitl.sh no_sync` 等。图形回归使用隔离的 Xvfb 及 `xwininfo`、PyQt5 和四个 rqt 图像窗口，需安装 `xvfb`、`x11-utils`、`python3-pyqt5` 与 `ros-noetic-rqt-image-view`。常规 `--gui` 可直接使用 WSLg。
+离线测试覆盖本地配置、航线、几何、参数、遮挡、协同状态、时钟、地面联锁、网络机号、底座启动参数和异常退出保护。没有 PX4 模型目录时会跳过依赖模型的测试。完整仿真套件逐项创建新环境。单独验证某项时可以执行 `bash tests/run_sitl.sh no_sync` 等。图形回归使用隔离的 Xvfb 及 `xwininfo`、PyQt5 和四个 rqt 图像窗口，需安装 `xvfb`、`x11-utils`、`python3-pyqt5` 与 `ros-noetic-rqt-image-view`。常规 `--gui` 可直接使用 WSLg。
 
 | 工况 | 注入方式 | 测试通过条件 |
 |---|---|---|
@@ -100,8 +137,10 @@ bash start_sim.sh --headless --mission docs/results/variant.yaml
 | `gui` | 打开 Gazebo 和四路 rqt | 通过正常任务验收，额外检查所有窗口及订阅者，并保存去程和视觉降落截图 |
 | `link_loss` | 2 号机在 `OUT_2` 停止进度上报 | 两机都只收到两条位置目标，进入 `PAUSED`，只有初始化闭合命令 |
 | `no_ack` | 丢弃 2 号机打开回执 | 两机保持 `LANDED`，无重发、无再次解锁 |
+| `no_health` | 2 号机返程起飞前缺少电池健康标志 | 在 `OFFBOARD_BACK` 中止，两机均未发第二次解锁请求 |
 | `no_sync` | 2 号机不回报返程解锁时刻 | 停在 `SYNC_BACK`，两机都只发送过首次解锁请求，保持已锁桨 |
-| `no_pad` | 从场景中移除 2 号机的着陆板 | 只有 1 号机能看清板心，两机均停在 `ACQUIRE`，无视觉速度指令和二次落地 |
+| `no_pad` | 从场景中移除 2 号机的着陆板 | 只有 1 号机能锁定，两机停在 `ACQUIRE`，无连续位置参考和二次落地 |
+| `ref_loss` | 在 2 号机缓降中切断底座收到的连续地图位置参考 | 实际触发底座超时悬停，另一架暂停，均不再发送新参考或请求回程降落 |
 
 [退出回归](../tests/check_shutdown.py) 使用独立虚拟显示，在去程第 2 点中断一轮飞行，紧接着启动只检查场景的仿真并再次退出。本次两轮按 Ctrl+C 后分别用时 3.32 s 和 1.32 s。脚本检查启动锁是否释放、清理是否结束以及 Gazebo 是否报告异常退出。返回码 130 表示主动中断。更新启动脚本后又复测了一轮[正常图形任务](results/gui_repeat.json)和通信中断，两项均通过。该轮返航解锁请求相差 8 ms，实测离地相差 44 ms，两机分别落在距板心 1.01 cm 和 0.94 cm 处。
 
@@ -118,17 +157,18 @@ bash start_sim.sh --headless --mission docs/results/variant.yaml
 ```bash
 cd ~/uav_dual_ws
 source devel/setup.bash
-run=logs/dual_20261221_183657_fNdW
+run=logs/dual_20261229_193827_12IL  # 换为本机当前版本和相同参数下的正常任务日志目录
 python3 tests/check_sitl.py "$run"
 python3 scripts/replay.py "$run"
 ```
 
 | 文件 | 可检查的内容 |
 |---|---|
-| `mission.yaml`、`simulation.yaml`、`uav1.yaml`、`uav2.yaml`、`dual.world`、`models/` | 本轮参数及实际仿真场地和机体。运行时生成，原始 PX4 模型保持不变 |
+| `mission.yaml`、`simulation.yaml`、`config/` | 本轮航线、实际生效的启动开关与布景，以及 `precision.yaml`、`control.yaml`、`sim.yaml`、`sim_camera.yaml` 的启动快照 |
+| `uav1.yaml`、`uav2.yaml`、`dual.world`、`models/` | 各机视觉配置、实际仿真场地、码板和机体。相机标定相对本轮目录解析，原始 PX4 模型保持不变 |
 | `platform.log`、`pilots.log`、`uav*_out.log`、`uav*_back.log` | 飞控、MAVROS、Gazebo、pilot 和两段控制器的启动退出及报错 |
 | `mission.log`、`events.jsonl` | 阶段、到达、撤回、双方确认的解锁时刻、中止原因 |
-| `observed.jsonl`、`trajectory.csv` | 独立记录的飞控、相机、舵机及两机的场地轨迹，仿真真值只用于记录和评估 |
+| `observed.jsonl`、`trajectory.csv` | 独立记录的飞控、相机、舵机、`reference` 时间戳和位置、两机的场地轨迹，仿真真值只用于记录和评估 |
 | `uav*_acquired_*.png` | 悬停采样时首个有效帧的原图和识别图。出现无效帧时额外保存首张无效原图 |
 | `result.json`、`replay.html` | 正常飞行通过验收后生成的结果和单文件回放 |
 | `fault_result.json` | 故障回归通过后生成的终止阶段、每机指令计数及飞控状态 |
@@ -137,6 +177,7 @@ python3 scripts/replay.py "$run"
 
 ## 验收边界
 
+- 静态板估计只在采样阶段使用相机。相机或码板尺寸校准有误、板面倾斜或运动、锁定后的缓慢定位漂移，都可能使真实落点偏离估计。跳变检测只能拦截超限的变化。
 - 假定平坦地面、两个定位坐标轴已对齐且起点间距已知。检查同序号两条直线航段的最小水平间距，未建立实时障碍物地图或动态避碰轨迹。两块板图案相同，依赖各自的局部搜索范围隔离。
 - 相机安装检查涵盖悬停采样高度的视场、垂直光轴和指向板心的光路。镜头向内移动 2 cm 的一次试验出现机身遮挡，现会在启动前拒绝该安装位置。两条光路检查不能覆盖全部边缘遮挡。
 - 解锁时刻确认减少单边放行的机会，无法让两台独立飞控在任意通信故障下原子执行。未收到双方解锁与控制器就绪反馈时不会发出下一组位置目标。目标点锁桨由飞控落地流程完成，参见 [PX4 解锁和上锁](https://docs.px4.io/main/en/advanced_config/prearm_arm_disarm)。

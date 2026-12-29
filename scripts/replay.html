@@ -106,8 +106,8 @@ const arming=Math.max(...flights.map(f=>f.metrics.arm_request_s[1])), release=Ma
 const phases={PREPARE:'起飞准备',PREPARE_OUT:'检查连接',INIT_CLOSED:'初始化舵机',OFFBOARD_OUT:'进入外部控制',
  SYNC_OUT:'确认起飞时刻',SYNC_BACK:'确认返航时刻',ARM_OUT:'首次解锁',LAND_TARGET:'目标点降落',TARGET_LOCKED:'目标点已锁桨',RELEASE:'地面投放',CLOSE:'关闭投放口',
  RESTART:'准备返航',PREPARE_BACK:'准备返航',OFFBOARD_BACK:'等待再次解锁',ARM_BACK:'再次解锁',
- ACQUIRE:'悬停采样',PAD_LOCKED:'落点已锁定',VISUAL_LAND:'固定落点降落',ALIGN:'水平校位',DESCEND:'缓慢下降',
- HOLD_LOST:'失码悬停',HANDOFF:'移交飞控',LAND_HOME:'起点降落',HOME_LOCKED:'起点已锁桨',COMPLETE:'任务完成'};
+ ACQUIRE:'悬停采样',PAD_LOCKED:'落点已锁定',VISUAL_LAND:'固定落点降落',ALIGN:'水平与航向校位',DESCEND:'缓慢下降',
+ HOLD:'暂停并保持位置',SETTLE:'移交前悬停',HANDOFF:'移交飞控',LAND_HOME:'起点降落',HOME_LOCKED:'起点已锁桨',COMPLETE:'任务完成'};
 const label=s=>phases[s]||(s||'').replace('OUT_','去程 · 航点 ').replace('BACK_','返程 · 航点 ');
 const units=flights.map((f,i)=>{
  const card=document.createElement('article'); $('fleet').append(card);
@@ -205,7 +205,7 @@ function render(){
   detail=t<release?'等待两机确认舵机打开。':'两机均已确认投放，最短等待 '+data.delay+' 秒。'+
    (t<arming?'已过 '+(t-release).toFixed(2)+' 秒。':'已发送返程解锁请求。');
  }else if(stage==='ACQUIRE')detail='两机分别悬停采样，用图像时间对应的飞控位姿解算固定落点。';
- else if(stage==='VISUAL_LAND')detail='两机按各自锁定的落点校正 XY，缓慢下降并移交飞控。';
+ else if(stage==='VISUAL_LAND')detail='识别已关闭。两机跟踪本机地图位置参考，校位、缓降后各自移交飞控。';
  else if(stage==='COMPLETE')detail='两机已落地锁桨，最终距板心 '+homeErr+' cm。';
  $('detail').textContent=detail;
  $('distance').textContent=Math.hypot(row[1]-row[4],row[2]-row[5]).toFixed(2)+' m';

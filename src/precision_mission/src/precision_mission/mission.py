@@ -23,7 +23,7 @@ class PrecisionFlight:
         self.vehicle = vehicle
         self.route = route
         self.landing = route["landing"]
-        self.in_velocity = False
+        self.approach_deadline = None
         self.requested_land = False
 
     def go(self, waypoint, phase):
@@ -49,7 +49,8 @@ class PrecisionFlight:
 
     def acquire(self, waypoint):
         io = self.link
-        guide = LandingGuide(self.landing, self.vehicle["camera"], waypoint)
+        guide = LandingGuide(self.landing, self.vehicle, waypoint, max_lead=io.max_lead)
+        io.begin_approach(self.landing)
         start_stamp = now()
         io.phase("ACQUIRE")
         io.enable.publish(True)
@@ -59,24 +60,29 @@ class PrecisionFlight:
                 pose, speed = io.check(("POSE_CTRL",))
                 if not io.owns_pose():
                     raise StopMission("Lost final waypoint ownership")
-                if not (io.stable() and speed <= .10 and np.linalg.norm(pose.xyz-waypoint[:3]) <= .09):
+                if not (io.stable() and speed <= self.landing["acquire_max_speed_mps"]
+                        and pose.tilt_deg <= self.landing["max_tilt_deg"] and io.navigation_fresh()
+                        and np.linalg.norm(pose.xyz-waypoint[:3]) <= .09):
                     start_stamp = now()
-                    guide.reason = "unstable_hover"
+                    guide.reset_hover()
                 else:
                     frames, history = io.observations(start_stamp, self.landing["max_age_s"])
                     for obs in frames:
-                        ids = set(obs.ids)
-                        valid = (obs.detected and obs.metric_valid and obs.reason == "ok" and
-                                 ids.issubset({1, 2, 3, 4, 5, 524}) and
-                                 (2 in ids or 524 in ids or len(ids) >= 2))
-                        p = obs.center_camera
-                        point = (p.x, p.y, p.z) if valid else None
-                        guide.observe(obs.header.stamp.to_sec(), obs.header.frame_id, point, history, now())
+                        if not (obs.detected and obs.metric_valid and obs.reason == "ok" and
+                                0 <= obs.reprojection_px <= guide.board.max_reprojection_px):
+                            guide.reason = obs.reason or "invalid_observation"
+                            continue
+                        guide.observe(obs.header.stamp.to_sec(), obs.header.frame_id,
+                                      obs.ids, obs.corners_px, history, now())
                         if guide.locked:
+                            io.check_approach()
+                            io.check_position((*guide.target[:2], guide.target[2]+self.landing["handoff_height_m"]))
+                            self.approach_deadline = time.monotonic() + self.landing["tracking_timeout_s"]
                             io.publish_pad(obs.header.stamp, guide.target)
-                            rospy.loginfo("Fixed pad map XYZ=(%.3f, %.3f, %.3f), %d/%d inliers, "
-                                          "span %.3f s, max radius %.3f m", *guide.target,
-                                          guide.count, len(guide.samples), guide.span, guide.scatter)
+                            rospy.loginfo("Fixed pad map XYZ=(%.3f, %.3f, %.3f), yaw %.2f deg, "
+                                          "%d/%d inliers, span %.3f s, max radius %.3f m",
+                                          *guide.target, guide.yaw_deg, guide.count,
+                                          len(guide.samples), guide.span, guide.scatter)
                             io.phase("PAD_LOCKED")
                             return guide
                 rospy.loginfo_throttle(1., "Pad acquisition: %s (%d inliers)", guide.reason, guide.count)
@@ -86,47 +92,67 @@ class PrecisionFlight:
             # while waiting for the peer, changing modes or flying the approach.
             io.enable.publish(False)
 
-    def switch_to_velocity(self):
+    def check_deadline(self):
+        if time.monotonic() >= self.approach_deadline:
+            raise StopMission("Fixed pad approach timeout")
+
+    def switch_to_reference(self):
         io = self.link
-        io.check(("POSE_CTRL",))
-        if not io.stable():
+
+        def can_pause():
+            self.check_deadline()
+            io.check(("POSE_CTRL",))
+            return io.stable() and io.navigation_fresh()
+
+        def can_resume():
+            self.check_deadline()
+            io.flight_guard()
+            return io.confirmed_since("PAUSED", False, pause_at) and io.navigation_fresh()
+
+        # Request a new pause on our own goal. Never resume a pre-existing pause.
+        if not can_pause():
             raise StopMission("Cannot transfer an unstable position goal")
-        # Only resume the pause we just successfully requested, never a pre-existing pause.
-        rpc("hover")
+        pause_at = time.monotonic()
+        rpc("hover", allowed=can_pause)
         io.goal = None
         end = time.monotonic() + 1.
-        while io.state != "PAUSED":
-            if io.state != "POSE_CTRL":
+        while not can_resume():
+            if io.state not in ("POSE_CTRL", "PAUSED"):
                 raise StopMission("Unexpected state during mode switch")
             wait_tick(end, "Missing PAUSED response")
-        io.telemetry()
-        rpc("resume")
+        resume_at = time.monotonic()
+        rpc("resume", allowed=can_resume)
         end = time.monotonic() + 1.
-        while io.state != "HOVER" or not io.get("ready"):
+        while not io.confirmed_since("HOVER", True, resume_at):
+            io.flight_guard()
             if io.state not in ("PAUSED", "HOVER"):
                 raise StopMission("Control lost during mode switch")
             wait_tick(end, "Missing HOVER response")
 
     def track(self, guide):
         io = self.link
-        self.switch_to_velocity()
+        self.switch_to_reference()
         start = time.monotonic()
-        deadline = start + self.landing["tracking_timeout_s"]
+        io.check(("HOVER",))
         while True:
-            pose, speed = io.check(("VEL_CTRL",) if self.in_velocity else ("HOVER", "VEL_CTRL"))
-            wall = time.monotonic()
-            if io.state == "VEL_CTRL":
-                self.in_velocity = True
-            elif wall - start > 1.:
-                raise StopMission("Velocity control not accepted")
-            command = guide.command(pose, speed)
-            io.phase(command.phase)
-            rospy.loginfo_throttle(1., "Fixed pad XY error %.3f m, FCU map Z %.3f m",
-                                   command.error_m, pose.xyz[2])
-            io.set_velocity(command.velocity)
-            if command.phase == "HANDOFF" and self.in_velocity:
-                return
-            wait_tick(deadline, "Fixed pad approach timeout")
+            self.check_deadline()
+            pose, speed = io.check(("POSE_REF",) if io.ref_owned else ("HOVER", "POSE_REF"))
+            if not io.ref_owned:
+                if not io.navigation_fresh():
+                    raise StopMission("Stale navigation before POSE_REF acceptance")
+                if time.monotonic() - start > .75:
+                    raise StopMission("POSE_REF control not accepted")
+                # Hold the first measured XYZ, but advance the pose clock while awaiting acceptance.
+                io.send_reference(guide.start_reference(pose), pose)
+            else:
+                command = guide.command(pose, speed, fresh=io.navigation_fresh())
+                io.phase(command.phase)
+                io.send_reference(command.reference, pose)
+                rospy.loginfo_throttle(1., "Fixed pad XY error %.3f m, height %.3f m, yaw error %.1f deg",
+                                       command.error_m, command.height_m, command.yaw_error_deg)
+                if command.phase == "HANDOFF":
+                    return
+            wait_tick(self.approach_deadline, "Fixed pad approach timeout")
 
     def abort(self):
         io = self.link
@@ -135,9 +161,9 @@ class PrecisionFlight:
         io.enable.publish(False)
         io.phase("ABORT")
         # No commands after takeover or an uncertain landing request.
-        owned = io.owns_pose() or (self.in_velocity and io.state == "VEL_CTRL")
+        owned = io.owns_pose() or (io.ref_owned and io.state == "POSE_REF")
         if not self.requested_land and owned and io.get("ready"):
             try:
-                rpc("hover")
+                rpc("hover", allowed=lambda: io.owns_pose() or (io.ref_owned and io.state == "POSE_REF"))
             except StopMission as exc:
                 rospy.logerr("Could not confirm pause: %s", exc)

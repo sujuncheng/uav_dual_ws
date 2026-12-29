@@ -1,0 +1,212 @@
+"""Resolve local dual flight profiles without loading ROS or contacting the aircraft."""
+import argparse
+import os
+from pathlib import Path
+
+try:
+    import yaml
+except ImportError as exc:
+    raise SystemExit("缺少 PyYAML，请安装 python3-yaml 后重试。") from exc
+
+
+def _layout():
+    module = Path(__file__).resolve()
+    if module.parents[1].name == "src":
+        return module.parents[3], module.parents[4]
+    # An in-tree Catkin install uses the same local files as devel.
+    import rospkg
+    share = Path(rospkg.RosPack().get_path("dual_mission")).parent
+    prefix = share.parent
+    return share, prefix.parent if prefix.name == "install" else prefix
+
+
+PACKAGES, ROOT = _layout()
+DUAL = PACKAGES/"dual_mission/config"
+PRECISION = PACKAGES/"precision_bringup/config"
+LOCAL = ROOT/"config/local"
+LEGACY = ROOT/"vehicles/field"
+AIRCRAFT = ("uav1", "uav2")
+
+
+def base_control():
+    base = Path(os.environ.get("UAV_BASE_WS", Path.home()/"uav_base_ws")).expanduser()
+    if "UAV_BASE_WS" not in os.environ and not base.is_dir():
+        base = ROOT.parent/"uav_base_ws"
+    return base/"src/uav_ctrl/config/uav_ctrl.yaml"
+
+
+def present(path, *, directory=False):
+    """A broken link, permission problem or wrong file type must not select other settings."""
+    try:
+        path.lstat()
+    except FileNotFoundError:
+        return False
+    if not (path.is_dir() if directory else path.is_file()):
+        raise ValueError("配置路径不可用 " + str(path))
+    return True
+
+
+def physical_folder():
+    folder = LOCAL/"physical"
+    if present(LOCAL, directory=True) and present(folder, directory=True):
+        return folder
+    # Reinitializing after removing config/local must not follow our own dangling compatibility link.
+    if LEGACY.is_symlink() and os.readlink(LEGACY) == os.path.relpath(folder, LEGACY.parent):
+        return folder
+    return LEGACY if present(LEGACY, directory=True) else folder
+
+
+def sim_templates(controller=None):
+    return {"mission.yaml": DUAL/"mission.yaml", "simulation.yaml": DUAL/"simulation.yaml",
+            "precision.yaml": PRECISION/"precision.yaml", "sim.yaml": PRECISION/"sim.yaml",
+            "sim_camera.yaml": PRECISION/"sim_camera.yaml", "control.yaml": controller or base_control()}
+
+
+def sim_sources(mission=None, simulation=None, controller=None):
+    """Explicit route/scene > whole local file > package default."""
+    overrides = {"mission.yaml": mission, "simulation.yaml": simulation}
+    present(LOCAL, directory=True)
+    result = {}
+    for key, default in sim_templates(controller).items():
+        explicit = overrides.get(key)
+        if explicit is not None:
+            path = Path(explicit).expanduser().absolute()
+        else:
+            path = LOCAL/key if present(LOCAL/key) else default
+        result[key] = path
+    return result
+
+
+def calibration_path(sources, vehicle):
+    name = vehicle["camera"]["calibration_file"]
+    if not isinstance(name, str) or not name.strip():
+        raise ValueError("Invalid camera.calibration_file in sim.yaml")
+    if name == "sim_camera.yaml":
+        return sources[name]
+    return sources["sim.yaml"].parent/Path(name).expanduser()
+
+
+def _vehicle_reference(team, name):
+    if not isinstance(team, dict) or not isinstance(team.get(name), dict):
+        raise ValueError("请检查 team.yaml 中的 " + name + "，需要该机的配置项")
+    ref = team[name].get("base_vehicle", name+"/lio")
+    if not isinstance(ref, str) or not ref.strip():
+        raise ValueError("请填写 team.yaml 中的 " + name + ".base_vehicle 目录")
+    return Path(ref).expanduser()
+
+
+def vehicle_directory(folder, team, name):
+    return (folder/_vehicle_reference(team, name)).resolve()
+
+
+def site_templates(controller=None):
+    files = {"team.yaml": DUAL/"physical.example.yaml", "mission.yaml": DUAL/"mission.yaml",
+             "precision.yaml": PRECISION/"precision.yaml"}
+    for name in AIRCRAFT:
+        files[name+"/vehicle.yaml"] = PRECISION/"physical.example.yaml"
+        files[name+"/control.yaml"] = controller or base_control()
+    return files
+
+
+def physical_mission(source):
+    # Start from the tracked reference route, never from a user's SITL flight plan.
+    mission = yaml.safe_load(source.read_text(encoding="utf-8"))
+    for name in AIRCRAFT:
+        del mission[name]["camera_position_flu_m"], mission[name]["servo"]
+    mission["startup_timeout_s"] = 180
+    return ("# 实机示例航线。核实两机原点、轴向、航线和投放口位置后再审核。\n"
+            "# 航点为 [x, y, z, yaw_deg]，单位为米和度。target 的 XY 是投放口落点。\n"
+            "# 首点在本机原点正上方。两机航点数量相同，返航由任务程序自动倒序。\n"
+            + yaml.safe_dump(mission, sort_keys=False, default_flow_style=None)).encode()
+
+
+def populate(folder, templates, *, physical=False, verbose=False):
+    missing = [key for key in templates if not present(folder/key)]
+    if physical and missing and "team.yaml" not in missing:
+        team = yaml.safe_load((folder/"team.yaml").read_text(encoding="utf-8"))
+        if not isinstance(team, dict) or team.get("physical_verified") is not False:
+            raise ValueError("实机档案不完整，请先核查并将 physical_verified 设为 false 再补齐 " + str(folder))
+    # Read all required sources first. A missing base checkout cannot leave half a profile.
+    data = {}
+    for key in missing:
+        source = templates[key]
+        if key.endswith("control.yaml") and not source.is_file():
+            raise ValueError("找不到底座控制器模板 %s，请先检出 uav_base_ws 或设置 UAV_BASE_WS" % source)
+        data[key] = physical_mission(source) if physical and key == "mission.yaml" else source.read_bytes()
+    for key in templates:
+        dest = folder/key
+        if key in data:
+            dest.parent.mkdir(parents=True, exist_ok=True)
+            with dest.open("xb") as stream:
+                stream.write(data[key])
+        if verbose:
+            print("[创建]" if key in data else "[保留]", dest)
+
+
+def adopt_legacy():
+    """Keep one real Windows-editable folder and a compatibility path for WSL launchers."""
+    dest = LOCAL/"physical"
+    # Never move a linked/mounted archive or break a reference outside the site directory.
+    portable = (LEGACY.resolve() == LEGACY and dest.resolve() == dest and not LEGACY.is_mount()
+                and not any(p.is_symlink() for p in LEGACY.rglob("*")))
+    if portable and present(LEGACY/"team.yaml"):
+        team = yaml.safe_load((LEGACY/"team.yaml").read_text(encoding="utf-8"))
+        for name in AIRCRAFT:
+            ref = _vehicle_reference(team, name)
+            if not ref.is_absolute() and ".." in ref.parts:
+                portable = False
+    if not portable:
+        print("[保留] 旧场地使用外部路径或链接，继续使用", LEGACY)
+        return LEGACY
+    # rename is local to one filesystem. Do not copy or rewrite measured values.
+    LEGACY.rename(dest)
+    try:
+        LEGACY.symlink_to(os.path.relpath(dest, LEGACY.parent), target_is_directory=True)
+    except OSError:
+        dest.rename(LEGACY)
+        raise
+    print("[迁移]", LEGACY, "->", dest, "（旧路径保留 WSL 兼容链接）")
+    return dest
+
+
+def initialize():
+    folder = physical_folder()
+    populate(LOCAL, sim_templates(), verbose=True)
+    if folder == LEGACY:
+        folder = adopt_legacy()
+    populate(folder, site_templates(), physical=True, verbose=True)
+    print("[实机] 请核对", folder/"team.yaml", "及两机的 vehicle.yaml、control.yaml。相机与雷达标定由底座管理。")
+
+
+def show():
+    sources = sim_sources()
+    if present(sources["sim.yaml"]):
+        vehicle = yaml.safe_load(sources["sim.yaml"].read_text(encoding="utf-8"))
+        sources["sim_camera.yaml"] = calibration_path(sources, vehicle)
+    for key, path in sources.items():
+        print("[仿真]", key, "->", path if present(path) else "缺少模板 "+str(path))
+    folder = physical_folder()
+    if folder.is_symlink():
+        print("[复用]", folder, "->", folder.resolve())
+    for key in site_templates():
+        path = folder/key
+        print("[实机]", key, "->", path if present(path) else "待初始化 "+str(path))
+    if present(folder/"team.yaml"):
+        team = yaml.safe_load((folder/"team.yaml").read_text(encoding="utf-8"))
+        for name in AIRCRAFT:
+            profile = vehicle_directory(folder, team, name)
+            print("[底座]", name, "->", profile, "" if profile.is_dir() else "（本机无此目录）")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(prog="bash init_local_config.sh", allow_abbrev=False,
+                                     description="初始化 config/local，只补缺失文件，保留本机参数和实测档案。")
+    parser.add_argument("--show", action="store_true", help="只查看当前默认读取路径，不写入配置")
+    args = parser.parse_args()
+    try:
+        if args.show:
+            show()
+        else:
+            initialize()
+    except (OSError, ValueError, KeyError, TypeError, yaml.YAMLError) as exc:
+        parser.exit(1, "[配置] %s\n" % exc)

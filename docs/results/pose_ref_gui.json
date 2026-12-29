@@ -1,0 +1,85 @@
+{
+  "minimum_separation_m": 2.7806200266772896,
+  "release_confirmed_s": 43.796,
+  "requested_wait_s": 5.0,
+  "vehicles": {
+    "uav1": {
+      "goals": 8,
+      "release_s": 43.768,
+      "wait_until_rearm_s": 5.004000000000005,
+      "arm_request_s": [
+        5.848000000000001,
+        48.800000000000004
+      ],
+      "armed_feedback_s": [
+        6.188,
+        49.188
+      ],
+      "liftoff_s": [
+        13.724,
+        56.74
+      ],
+      "delivery_error_m": 0.0772117129574759,
+      "home_error_m": 0.02678911459711899,
+      "camera_frames": 8,
+      "fixed_pad_map": [
+        0.16662246902814873,
+        -0.1009261921001206,
+        -0.056788629113869005
+      ],
+      "lock_xy_error_m": 0.006686922149622719,
+      "vision_off_s": 80.556,
+      "references": 274,
+      "max_reference_gap_s": 0.048,
+      "approach_yaw_deg": 19.847018385028946,
+      "measured_yaw_at_descent_deg": 20.138029483688772,
+      "handoff_z_m": 0.343211370886131,
+      "final_disarmed": true
+    },
+    "uav2": {
+      "goals": 8,
+      "release_s": 43.768,
+      "wait_until_rearm_s": 5.000000000000007,
+      "arm_request_s": [
+        5.848000000000001,
+        48.79600000000001
+      ],
+      "armed_feedback_s": [
+        6.188,
+        49.188
+      ],
+      "liftoff_s": [
+        13.768,
+        56.74
+      ],
+      "delivery_error_m": 0.0792305848650776,
+      "home_error_m": 0.0230460087477936,
+      "camera_frames": 8,
+      "fixed_pad_map": [
+        -0.09300507879151532,
+        0.11868313849199554,
+        -0.05646396846137161
+      ],
+      "lock_xy_error_m": 0.007117797899924714,
+      "vision_off_s": 80.568,
+      "references": 249,
+      "max_reference_gap_s": 0.044000000000000004,
+      "approach_yaw_deg": -15.379035427696325,
+      "measured_yaw_at_descent_deg": -15.07824240014684,
+      "handoff_z_m": 0.34353603153862844,
+      "final_disarmed": true
+    }
+  },
+  "arm_request_skew_s": [
+    0.0,
+    0.003999999999997783
+  ],
+  "armed_feedback_skew_s": [
+    0.0,
+    0.0
+  ],
+  "liftoff_skew_s": [
+    0.04400000000000048,
+    0.0
+  ]
+}

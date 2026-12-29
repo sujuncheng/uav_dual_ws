@@ -1,78 +1,106 @@
-"""Estimate a stationary landing pad once, then guide from FCU telemetry only."""
+"""Lock one horizontal ArUco board and follow bounded, continuous map positions."""
 from collections import deque
 from dataclasses import dataclass
 
+import cv2
 import numpy as np
 
-from .geometry import camera_rotation, pose_at, target_in_map
+from precision_vision.model import Board, Camera
+from precision_vision.plane import estimate_pad
+from .geometry import camera_rotation, pose_at, wrap_deg
 
 
 @dataclass(frozen=True)
 class Guidance:
     phase: str
-    velocity: tuple = (0., 0., 0.)
-    error_m: float = float("nan")
+    reference: tuple  # map x, y, z, yaw in degrees. None means no heading control.
+    error_m: float
+    height_m: float
+    yaw_error_deg: float
 
 
 class LandingGuide:
-    def __init__(self, config, camera, last_waypoint):
+    def __init__(self, config, vehicle, last_waypoint, max_lead=.6):
         self.cfg = config
         self.center = np.asarray(last_waypoint[:2])
+        self.axis_lead = min(.15, max_lead * .6)  # leave room for horizontal and vertical lag together
+        camera = vehicle["camera"]
+        self.model = camera.get("intrinsics") or Camera.from_yaml(camera["calibration_file"])
+        self.board = Board(**vehicle["board"])
         self.offset = np.asarray(camera["position_flu_m"])
         self.rotation = camera_rotation(camera)
         self.frame = camera["frame_id"]
         self.samples = deque(maxlen=512)
         self.stamp = 0.
         self.reason = "waiting"
-        self.target = None
+        self.target = self.yaw_deg = None
         self.count = 0
         self.span = self.scatter = 0.
-        self.previous = None
-        self.relative_velocity = np.zeros(2)
-        self.trim = np.zeros(2)
-        self.aligned_since = self.low_since = None
-        self.descending = False
+        self.reference = self.previous = None
+        self.descending = self.descent_started = False
+        self.stage = None
+        self.stable_count = 0
 
     @property
     def locked(self):
         return self.target is not None
 
     def reject(self, reason):
-        # A missed or rejected frame does not invalidate other recent measurements.
         self.reason = reason
         return False
 
-    def observe(self, stamp, frame, point, history, ros_now):
-        """Accept each raw image once, using only a matching or interpolated map pose."""
+    def reset_hover(self):
+        if not self.locked:
+            self.samples.clear()
+            self.count = 0
+            self.reason = "unstable_hover"
+
+    def observe(self, stamp, frame, ids, pixels, history, ros_now):
+        """Accept distinct metric observations from the current hover, never extrapolate."""
         if self.locked or not np.isfinite(stamp) or stamp <= self.stamp:
             return False
         cfg = self.cfg
         if not -.03 <= ros_now - stamp <= cfg["max_age_s"]:
             return self.reject("stale_target")
         self.stamp = stamp
-        if frame != self.frame or point is None:
-            return self.reject("invalid_target")
-        if not np.isfinite(point).all() or point[2] <= 0:
-            return self.reject("invalid_point")
+        if frame != self.frame:
+            return self.reject("wrong_frame")
         pose = pose_at(history, stamp, cfg["max_pose_skew_s"])
         if pose is None:
             return self.reject("pose_gap")
-        target = target_in_map(pose, self.offset, self.rotation, np.asarray(point))
+        if pose.tilt_deg > cfg["max_tilt_deg"]:
+            return self.reject("camera_tilt")
+        rotation = pose.rotation
+        try:
+            target, yaw = estimate_pad(self.board, self.model, ids, pixels,
+                                       pose.xyz + rotation @ self.offset, rotation @ self.rotation)
+        except (cv2.error, ValueError) as exc:
+            return self.reject(str(exc))
         if (not np.isfinite(target).all() or
                 abs(target[2] - cfg["pad_z_m"]) > cfg["max_plane_error_m"] or
                 np.linalg.norm(target[:2] - self.center) > cfg["max_radius_m"]):
             return self.reject("outside_pad_area")
-        self.samples.append((stamp, target))
+        if pose.xyz[2] - target[2] <= cfg["handoff_height_m"] + .08:
+            return self.reject("low_acquisition_height")
+        # Permit missed frames, but do not splice two separate observation bursts.
+        if self.samples and stamp-self.samples[-1][0] > cfg["max_sample_gap_s"]:
+            self.reset_hover()
+        self.samples.append((stamp, target, yaw))
         while stamp - self.samples[0][0] > cfg["sample_window_s"]:
             self.samples.popleft()
         self._estimate()
         return True
 
     def _estimate(self):
-        times, positions = map(np.asarray, zip(*self.samples))
-        median = np.median(positions, axis=0)
-        radii = np.linalg.norm(positions - median, axis=1)
+        times, positions, angles = map(np.asarray, zip(*self.samples))
+        radii = np.linalg.norm(positions - np.median(positions, axis=0), axis=1)
         good = radii <= self.cfg["max_scatter_m"]
+        # Compute a circular centre so -179 and +179 are two degrees apart.
+        headings = np.exp(1j * np.radians(angles))
+        if good.any():
+            anchor = np.angle(headings[good].mean(), deg=True)
+            median = anchor + np.median(wrap_deg(angles[good] - anchor))
+            good &= np.abs(wrap_deg(angles - median)) <= self.cfg["max_yaw_scatter_deg"]
         self.count = int(good.sum())
         if self.count < self.cfg["min_frames"]:
             self.reason = "insufficient_inliers"
@@ -87,75 +115,120 @@ class LandingGuide:
         self.scatter = float(radii[good].max())
         self.target = positions[good].mean(axis=0)
         self.target.setflags(write=False)
+        self.yaw_deg = float(np.angle(headings[good].mean(), deg=True))
         self.reason = "locked"
 
-    def _in_handoff_zone(self, pose, speed):
-        cfg = self.cfg
-        return (self.locked and self.descending and speed <= .075 and
-                np.linalg.norm(self.relative_velocity) < .045 and
-                np.linalg.norm(pose.xyz[:2] - self.center) <= cfg["max_radius_m"] and
-                np.linalg.norm(self.target[:2] - pose.xyz[:2]) <= cfg["handoff_xy_m"] and
-                -.10 <= pose.xyz[2] - cfg["pad_z_m"] - cfg["handoff_height_m"] <= .025)
-
-    def handoff_valid(self, pose, speed):
-        """Recheck the sustained low-hover gate at the instant of the land request."""
-        return (self.low_since is not None and pose.stamp - self.low_since >= self.cfg["stable_s"]
-                and self._in_handoff_zone(pose, speed))
-
-    def _update_motion(self, pose, error):
-        """Update damping and bounded integral trim once per distinct position sample."""
-        prev = self.previous
-        self.previous = pose
-        if prev is None:
-            return
-        dt = pose.stamp - prev.stamp
-        delta = prev.xyz - pose.xyz
-        if dt < 0 or dt > .35 or np.linalg.norm(delta) > .12 + dt * 1.5:
-            raise ValueError("Discontinuous local position after pad lock")
-        if dt == 0:
-            return
-        alpha = 1. - np.exp(-dt / .20)
-        self.relative_velocity += alpha * (delta[:2] / dt - self.relative_velocity)
-        if np.linalg.norm(error) < .12:
-            self.trim[self.trim * error < 0.] *= np.exp(-dt / .4)
-            self.trim += self.cfg["ki_xy"] * dt * error
-            limit = min(.055, .25 * self.cfg["max_xy_mps"])
-            self.trim *= min(1., limit / max(np.linalg.norm(self.trim), 1e-8))
-        else:
-            self.trim.fill(0.)
-
-    def command(self, pose, speed):
-        cfg = self.cfg
+    def _check_area(self, pose):
         if not self.locked:
             raise ValueError("No fixed landing point")
-        if np.linalg.norm(pose.xyz[:2] - self.center) > cfg["max_radius_m"]:
+        if np.linalg.norm(pose.xyz[:2] - self.center) > self.cfg["max_radius_m"]:
             raise ValueError("Aircraft outside landing area")
-        # The measured plane validates the board geometry. The surveyed, fixed
-        # plane controls the transfer height even if PnP has a systematic Z bias.
-        dz = pose.xyz[2] - cfg["pad_z_m"] - cfg["handoff_height_m"]
-        if dz < -.10:
+        if pose.xyz[2] - self.target[2] < self.cfg["handoff_height_m"] - .10:
             raise ValueError("Below landing handoff floor")
-        error = self.target[:2] - pose.xyz[:2]
-        distance = float(np.linalg.norm(error))
-        self._update_motion(pose, error)
-        v = cfg["kp_xy"] * error + self.trim + cfg["damping_xy"] * self.relative_velocity
-        v *= min(1., cfg["max_xy_mps"] / max(np.linalg.norm(v), 1e-8))
-        if distance > cfg["pause_m"]:
-            self.descending = False
-        if distance <= cfg["align_m"] and speed <= .10:
-            if self.aligned_since is None:
-                self.aligned_since = pose.stamp
-            if pose.stamp - self.aligned_since >= cfg["stable_s"]:
+
+    def _stable(self, stage, stamp):
+        if stage != self.stage:
+            self.stage, self.since, self.last, self.stable_count = stage, stamp, stamp, 1
+        elif stamp > self.last:
+            self.stable_count += 1
+            self.last = stamp
+        return (self.stable_count >= self.cfg["stable_poses"]
+                and stamp - self.since >= self.cfg["stable_s"])
+
+    def _reset(self):
+        self.descending = False
+        self.stage = None
+        self.stable_count = 0
+
+    def start_reference(self, pose):
+        """Start at measured hover, never at the last waypoint or the pad."""
+        self._check_area(pose)
+        if pose.tilt_deg > self.cfg["max_tilt_deg"]:
+            raise ValueError("Tilt too large at position handover")
+        if self.reference is None:
+            if pose.xyz[2]-self.target[2] <= self.cfg["handoff_height_m"]+.05:
+                raise ValueError("Insufficient height at position handover")
+            self.reference = (*pose.xyz, pose.yaw_deg)
+            self.yaw_goal = (wrap_deg(self.yaw_deg + self.cfg["yaw_offset_deg"])
+                             if self.cfg["align_yaw"] else pose.yaw_deg)
+        self.previous = pose
+        return self.reference
+
+    def handoff_valid(self, pose, speed):
+        """Recheck both measured state and the reference before the actual service request."""
+        self._check_area(pose)
+        cfg = self.cfg
+        return (self.descending and self.stage == "HANDOFF" and
+                self.stable_count >= cfg["stable_poses"] and pose.stamp-self.since >= cfg["stable_s"]
+                and speed <= cfg["track_max_speed_mps"] and pose.tilt_deg <= cfg["max_tilt_deg"]
+                and np.linalg.norm(self.target[:2] - pose.xyz[:2]) <= cfg["handoff_xy_m"]
+                and pose.xyz[2] - self.target[2] <= cfg["handoff_height_m"] + .05
+                and self.reference[2] <= self.target[2] + cfg["handoff_height_m"] + 1e-6)
+
+    def command(self, pose, speed, fresh=True):
+        cfg = self.cfg
+        self._check_area(pose)
+        if self.reference is None:
+            self.start_reference(pose)
+        dt = pose.stamp - self.previous.stamp
+        if dt < 0 or dt > .35:
+            raise ValueError("Discontinuous local position after pad lock")
+        # Callback-level checks see all adjacent poses, including samples between ticks.
+        dt = min(dt, .10)
+        self.previous = pose
+        xy, height = pose.xyz[:2], pose.xyz[2] - self.target[2]
+        error = float(np.linalg.norm(self.target[:2] - xy))
+        yaw_error = wrap_deg(self.yaw_goal - pose.yaw_deg)
+        if not fresh or pose.tilt_deg > cfg["max_tilt_deg"]:
+            self._reset()
+            self.reference = (*pose.xyz, None if self.descent_started else pose.yaw_deg)
+            return Guidance("HOLD", self.reference, error, height, yaw_error)
+
+        # Advance from the previous reference. Never accumulate a backlog during a pause.
+        rxy = np.asarray(self.reference[:2])
+        z, yaw = self.reference[2:]
+        gap = self.target[:2] - rxy
+        step = cfg["max_xy_mps"] * dt
+        remaining = float(np.linalg.norm(gap))
+        # Limit excess lead, but still advance when that brings the reference
+        # closer to a vehicle that has drifted ahead of it.
+        if remaining > 0. and (rxy - xy) @ gap >= 0.:
+            step = min(step, max(0., self.axis_lead - np.linalg.norm(rxy-xy)))
+        if remaining <= step + 1e-9:
+            rxy = self.target[:2]
+        else:
+            rxy = rxy + step * gap / remaining
+        if not self.descent_started:
+            turn = cfg["max_yaw_rate_deg_s"] * dt
+            yaw = wrap_deg(yaw + np.clip(wrap_deg(self.yaw_goal-yaw), -turn, turn))
+        if self.descending and error > cfg["pause_m"]:
+            self._reset()
+            z = pose.xyz[2]  # brake at measured altitude, not a lower leading setpoint
+
+        slow = speed <= cfg["track_max_speed_mps"]
+        if not self.descending:
+            yaw_ok = (self.descent_started or
+                      (abs(yaw_error) <= cfg["yaw_tolerance_deg"] and abs(wrap_deg(self.yaw_goal-yaw)) < 1e-6))
+            if remaining > step + 1e-9 or error > cfg["align_m"] or not slow or not yaw_ok:
+                self._reset()
+            elif self._stable("DESCEND", pose.stamp):
                 self.descending = True
-        else:
-            self.aligned_since = None
-        vz = -min(cfg["descent_mps"], max(0., dz * .95)) if self.descending else 0.
-        if self._in_handoff_zone(pose, speed):
-            if self.low_since is None:
-                self.low_since = pose.stamp
-            if pose.stamp - self.low_since >= cfg["stable_s"]:
-                return Guidance("HANDOFF", error_m=distance)
-        else:
-            self.low_since = None
-        phase = "DESCEND" if self.descending else "ALIGN"
-        return Guidance(phase, (float(v[0]), float(v[1]), float(vz)), distance)
+
+        phase = "ALIGN"
+        floor = self.target[2] + cfg["handoff_height_m"]
+        if self.descending:
+            if z > floor:
+                z = min(z, max(floor, z - cfg["descent_mps"]*dt, pose.xyz[2] - self.axis_lead))
+                self.descent_started = True
+                yaw = None  # zero quaternion on cmd_pose_ref releases heading control
+            phase = "DESCEND"
+            if z <= floor + 1e-6 and height <= cfg["handoff_height_m"] + .05:
+                phase = "SETTLE"
+                if error > cfg["handoff_xy_m"] or not slow:
+                    self.stage, self.stable_count = None, 0
+                elif self._stable("HANDOFF", pose.stamp):
+                    phase = "HANDOFF"
+            else:
+                self.stage, self.stable_count = None, 0
+        self.reference = (*rxy, z, yaw)
+        return Guidance(phase, self.reference, error, height, yaw_error)

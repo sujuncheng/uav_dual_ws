@@ -36,10 +36,12 @@ def mono(pixels, encoding):
     return cv2.cvtColor(pixels, code)
 
 
-def message(header, result):
+def message(header, result, outlines=None):
     msg = LandingTarget(header=header, ids=list(result.ids), reason=result.reason)
     msg.detected = result.pixel is not None
     msg.metric_valid = result.camera_m is not None
+    if msg.metric_valid and outlines:
+        msg.corners_px = np.vstack([outlines[k] for k in result.ids]).reshape(-1).tolist()
     nan = float("nan")
     msg.u, msg.v = result.pixel or (nan, nan)
     msg.du, msg.dv = result.delta or (nan, nan)
@@ -137,7 +139,7 @@ class Vision:
                 result = self.detector.detect(mono(pixels, image.encoding), camera,
                                               allow_satellite=False, outlines=outlines)
                 if self.enabled:
-                    self.target.publish(message(header, result))
+                    self.target.publish(message(header, result, outlines))
             self.preview(image, pixels, camera, result, outlines)
         except (ValueError, TypeError, cv2.error) as exc:
             self.ready.publish(False)

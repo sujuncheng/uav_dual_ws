@@ -1,6 +1,24 @@
 """Environment and ownership checks, independent of ROS launch files."""
 from urllib.parse import urlsplit
 
+from precision_vision.model import number
+
+
+def check_reference_limits(controller):
+    # Match uav_ctrl's lower bounds. Its stream watchdog also caps pose_timeout at .30 s.
+    for key in ("pose_timeout", "max_carrot_dist"):
+        number(controller.get(key), key, .10)
+
+
+def check_reference_input(subscribers, namespace="/"):
+    topic = namespace + "uav_ctrl/cmd_pose_ref"
+    node = namespace + "uav_ctrl_node"
+    listeners = subscribers.get(topic, [])
+    if node not in listeners or any(n != node and n.endswith("/uav_ctrl_node") for n in listeners):
+        raise ValueError("Expected local uav_ctrl with POSE_REF support on " + topic)
+    if namespace != "/" and subscribers.get("/uav_ctrl/cmd_pose_ref"):
+        raise ValueError("Unscoped position reference subscriber")
+
 
 def verify_graph(environment, uri, use_sim_time, controller, publishers, own_name, use_servo,
                  camera_topics=None):
@@ -15,9 +33,10 @@ def verify_graph(environment, uri, use_sim_time, controller, publishers, own_nam
         raise ValueError("Expected physical, manual-start uav_ctrl with odometry monitoring")
     if not 0.3 <= controller["goal_heartbeat_timeout"] <= 2.0:
         raise ValueError("Expected 0.3..2 s goal heartbeat timeout")
-    if not 0.15 <= controller["vel_cmd_timeout"] <= 0.6:
-        raise ValueError("Expected bounded velocity timeout")
-    topics = ["/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_vel", "/uav_ctrl/goal_heartbeat",
+    check_reference_limits(controller)
+    if publishers.get("/uav_ctrl/cmd_vel"):
+        raise ValueError("Unexpected velocity publisher")
+    topics = ["/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_pose_ref", "/uav_ctrl/goal_heartbeat",
               "/precision/enable_vision"]
     if use_servo:
         topics.append("/uav_servo/command")

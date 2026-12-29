@@ -1,4 +1,4 @@
-# 由实机入口复制到 vehicles/<场地>/<机号>/vehicle.yaml，填写实测数据。
+# 在 config/local/physical/<机号>/vehicle.yaml 或指定场地内填写实测数据。
 # 留空或引用仿真标定时，实机入口会拒绝启动。
 environment: physical
 board:

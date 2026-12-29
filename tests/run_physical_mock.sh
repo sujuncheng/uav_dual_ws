@@ -47,9 +47,11 @@ if [[ "$mode" == --auto ]]; then
     export PYTHONPYCACHEPREFIX=/tmp/test_bytecode
     mount --bind "$PWD/tests/mock_platform.py" "$PWD/src/dual_mission/src/dual_mission/lio.py"
     mount --bind "$PWD/tests/mock_platform.py" "$PWD/src/precision_bringup/scripts/peripherals.py"
-    mkdir -p vehicles
-    mount -t tmpfs tmpfs vehicles
-    ln -s /tmp/dual_bench vehicles/field
+    # Hide all local field or legacy profiles. Exercise the production default path.
+    mkdir -p config
+    mount -t tmpfs tmpfs config
+    mkdir config/local
+    ln -s /tmp/dual_bench config/local/physical
     python3 tests/bench_profile.py /tmp/dual_bench "$base"
     save_diagnostics() {
         local directory

@@ -1,0 +1,170 @@
+[
+  {
+    "fault": "link_loss",
+    "stage": "OUT_2",
+    "reason": "uav2 did not enter OUT_2",
+    "vehicles": {
+      "uav1": {
+        "controller": "PAUSED",
+        "goals": 2,
+        "arm_requests": 1,
+        "last_armed": true,
+        "open_commands": 0,
+        "confirmed_opens": 0,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      },
+      "uav2": {
+        "controller": "PAUSED",
+        "goals": 2,
+        "arm_requests": 1,
+        "last_armed": true,
+        "open_commands": 0,
+        "confirmed_opens": 0,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      }
+    }
+  },
+  {
+    "fault": "no_ack",
+    "stage": "RELEASE",
+    "reason": "uav2 RELEASE: Servo ACK missing, outcome unknown. Will not resend.",
+    "vehicles": {
+      "uav1": {
+        "controller": "LANDED",
+        "goals": 4,
+        "arm_requests": 1,
+        "last_armed": false,
+        "open_commands": 1,
+        "confirmed_opens": 1,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      },
+      "uav2": {
+        "controller": "LANDED",
+        "goals": 4,
+        "arm_requests": 1,
+        "last_armed": false,
+        "open_commands": 1,
+        "confirmed_opens": 0,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      }
+    }
+  },
+  {
+    "fault": "no_health",
+    "stage": "OFFBOARD_BACK",
+    "reason": "uav2 OFFBOARD_BACK: PX4 battery unhealthy before joint arm",
+    "vehicles": {
+      "uav1": {
+        "controller": "WAIT_OFFBOARD",
+        "goals": 4,
+        "arm_requests": 1,
+        "last_armed": false,
+        "open_commands": 1,
+        "confirmed_opens": 1,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      },
+      "uav2": {
+        "controller": "WAIT_OFFBOARD",
+        "goals": 4,
+        "arm_requests": 1,
+        "last_armed": false,
+        "open_commands": 1,
+        "confirmed_opens": 1,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      }
+    }
+  },
+  {
+    "fault": "no_sync",
+    "stage": "SYNC_BACK",
+    "reason": "Missing joint arming confirmation in SYNC_BACK",
+    "vehicles": {
+      "uav1": {
+        "controller": "WAIT_OFFBOARD",
+        "goals": 4,
+        "arm_requests": 1,
+        "last_armed": false,
+        "open_commands": 1,
+        "confirmed_opens": 1,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      },
+      "uav2": {
+        "controller": "WAIT_OFFBOARD",
+        "goals": 4,
+        "arm_requests": 1,
+        "last_armed": false,
+        "open_commands": 1,
+        "confirmed_opens": 1,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      }
+    }
+  },
+  {
+    "fault": "no_pad",
+    "stage": "ACQUIRE",
+    "reason": "uav2 ACQUIRE: No stable landing pad: no_center",
+    "vehicles": {
+      "uav1": {
+        "controller": "PAUSED",
+        "goals": 8,
+        "arm_requests": 2,
+        "last_armed": true,
+        "open_commands": 1,
+        "confirmed_opens": 1,
+        "valid_camera_frames": 8,
+        "visual_commands": 0
+      },
+      "uav2": {
+        "controller": "PAUSED",
+        "goals": 8,
+        "arm_requests": 2,
+        "last_armed": true,
+        "open_commands": 1,
+        "confirmed_opens": 1,
+        "valid_camera_frames": 0,
+        "visual_commands": 0
+      }
+    }
+  },
+  {
+    "fault": "ref_loss",
+    "stage": "VISUAL_LAND",
+    "reason": "uav2 VISUAL_LAND: Lost POSE_REF: HOVER",
+    "vehicles": {
+      "uav1": {
+        "controller": "PAUSED",
+        "goals": 8,
+        "arm_requests": 2,
+        "last_armed": true,
+        "open_commands": 1,
+        "confirmed_opens": 1,
+        "valid_camera_frames": 8,
+        "visual_commands": 69
+      },
+      "uav2": {
+        "controller": "HOVER",
+        "goals": 8,
+        "arm_requests": 2,
+        "last_armed": true,
+        "open_commands": 1,
+        "confirmed_opens": 1,
+        "valid_camera_frames": 8,
+        "visual_commands": 59
+      }
+    },
+    "stream_cut": {
+      "vehicle": "uav2",
+      "last_reference_s": 83.3,
+      "fallback_s": 83.64,
+      "last_reference_z_m": 1.2381749139022817
+    }
+  }
+]

@@ -4,17 +4,23 @@ import subprocess
 import threading
 import time
 
-from mavros_msgs.msg import ExtendedState
+from mavros_msgs.msg import ExtendedState, SysStatus
 from mavros_msgs.srv import CommandBool, SetMode
 import rosgraph
 import roslib.packages
 import rospy
 from std_msgs.msg import Time
+from precision_mission.guard import check_reference_input, check_reference_limits
 from precision_mission.link import Link, StopMission, now
 from precision_vision.model import load_yaml
 
 from .plan import distance
 from .sitl import remaps
+
+
+# MAVLink SYS_STATUS. PX4 reports PREARM_CHECK in sensors_health only.
+BATTERY = 1 << 25
+PREARM_CHECK = 1 << 28
 
 
 def samples_after_lock(pose, extended, fcu):
@@ -126,17 +132,15 @@ class GroundLink(Link):
                 (prev is None or stamp > prev.header.stamp.to_sec())):
             self.save("extended", msg)
 
-    def check(self, allowed):
+    def flight_guard(self):
         self.sync.guard()
         self.ctrl.check()
-        return super().check(allowed)
-
-    def fcu_state(self):
-        fcu = self.get("fcu", 2.5)
-        if (not fcu or not fcu.connected or not fcu.header.stamp or
-                not -.08 <= now()-fcu.header.stamp.to_sec() <= 2.5):
-            raise StopMission("Stale or disconnected flight controller")
-        return fcu
+        if self.approach_limits is not None:
+            ext = self.get("extended", 1.3)
+            if (ext is None or not -.08 <= now()-ext.header.stamp.to_sec() <= 1.3 or
+                    ext.landed_state != ExtendedState.LANDED_STATE_IN_AIR):
+                raise StopMission("Missing airborne confirmation during pad approach")
+        return super().flight_guard()
 
     def on_ground(self):
         msg = self.get("extended", 1.3)
@@ -171,28 +175,45 @@ class Aircraft(GroundLink):
         if route.vehicle["environment"] != "sim":
             raise StopMission("SITL control requires a simulated vehicle")
         self.ns = "/"+sync.name+"/"
+        self.cut_height = None
+        self.offboard_at = None
         self.arm_time = rospy.Publisher(self.ns+"arm_sent_at", Time, queue_size=1)
         super().__init__(sync, ctrl, route, cfg)
+        self.subscribe(self.ns+"mavros/sys_status", SysStatus, lambda msg: self.save("system_status", msg))
 
     def verify(self):
         params = rospy.get_param(self.ctrl.prefix)
         if (params["if_physical"] is not False or params["sim_auto_start"] is not False or
-                params["goal_heartbeat_timeout"] != 1. or not params["geofence"]["enable"] or
-                not .15 <= params["vel_cmd_timeout"] <= .6):
+                params["goal_heartbeat_timeout"] != 1. or not params["geofence"]["enable"]):
             raise StopMission("Invalid SITL controller settings")
-        return params["geofence"]
+        check_reference_limits(params)
+        return params
+
+    def _publish_reference(self, msg):
+        # SITL only. Drop packets after acceptance to exercise the actual controller's watchdog.
+        if self.sync.name == "uav2" and self.sync.fault == "ref_loss" and self.ref_owned:
+            if self.phase_name == "DESCEND" and self.cut_height is None:
+                self.cut_height = msg.pose.position.z - .06
+            if self.cut_height is not None and msg.pose.position.z <= self.cut_height:
+                self.cut_height = float("inf")  # no more packets, including a subsequent HOLD
+                return
+        super()._publish_reference(msg)
 
     def verify_graph(self):
         self.verify()
         ns = self.ns
         pubs, subs, services = [dict(v) for v in rosgraph.Master(rospy.get_name()).getSystemState()]
         pilot, node = ns+"pilot", self.ctrl.prefix
-        for topic in ("uav_ctrl/cmd_pose", "uav_ctrl/cmd_vel", "uav_ctrl/goal_heartbeat",
+        check_reference_input(subs, ns)
+        if pubs.get(ns+"uav_ctrl/cmd_vel") or pubs.get("/uav_ctrl/cmd_vel"):
+            raise StopMission("Unexpected velocity publisher")
+        for topic in ("uav_ctrl/cmd_pose", "uav_ctrl/cmd_pose_ref", "uav_ctrl/goal_heartbeat",
                       "precision/enable_vision", "uav_servo/command"):
             if pubs.get(ns+topic) != [pilot] or pubs.get("/"+topic):
                 raise StopMission("Wrong pilot on "+topic)
         for topic, source in (("uav_ctrl/state", node), ("mavros/setpoint_raw/local", node),
                               ("mavros/state", ns+"mavros"), ("mavros/extended_state", ns+"mavros"),
+                              ("mavros/sys_status", ns+"mavros"),
                               ("precision/target", ns+"vision"), ("uav_servo/ack", "/recorder"),
                               ("camera/rgb/image_raw", "/gazebo"), ("camera/rgb/camera_info", "/gazebo")):
             if pubs.get(ns+topic) != [source]:
@@ -226,6 +247,7 @@ class Aircraft(GroundLink):
     def offboard(self, returning):
         self.phase("OFFBOARD_BACK" if returning else "OFFBOARD_OUT")
         self.ground_check(returning, "WAIT_OFFBOARD")
+        self.offboard_at = now()
         if self.fcu_state().mode != "OFFBOARD":
             response = call_once(self.ns+"mavros/set_mode", SetMode, (0, "OFFBOARD"), self.sync.guard)
             if not response.mode_sent:
@@ -236,11 +258,25 @@ class Aircraft(GroundLink):
         self.ground_check(returning, "WAIT_OFFBOARD")
         if not self.connected():
             raise StopMission("Missing camera, servo or controller before arm")
-        return self.fcu_state().mode == "OFFBOARD"
+        if self.offboard_at is None or self.fcu_state().mode != "OFFBOARD":
+            return False
+        status = self.get("system_status", .65)
+        if status is None:
+            return False
+        stamp = status.header.stamp.to_sec()
+        if stamp <= self.offboard_at or not -.08 <= now()-stamp <= .65:
+            return False
+        health = status.sensors_health
+        # Local SITL-only fault injection. Never change PX4 parameters or ROS telemetry.
+        if self.sync.name == "uav2" and self.sync.fault == "no_health" and self.sync.stage == "OFFBOARD_BACK":
+            health &= ~BATTERY
+        if not (status.sensors_present & status.sensors_enabled & health & BATTERY):
+            raise StopMission("PX4 battery unhealthy before joint arm")
+        return bool(health & PREARM_CHECK)
 
     def arm(self, returning):
         if not self.can_arm(returning):
-            raise StopMission("OFFBOARD lost before common arm")
+            raise StopMission("PX4 readiness lost before common arm")
         self.phase("ARM_BACK" if returning else "ARM_OUT")
         def dispatch():
             # Wait-for-service may block. Recheck ground, authority and the common time at dispatch.

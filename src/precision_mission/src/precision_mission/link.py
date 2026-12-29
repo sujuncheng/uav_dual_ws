@@ -14,8 +14,8 @@ from std_srvs.srv import Trigger
 
 from precision_vision.msg import LandingTarget
 from .config import servo_angles
-from .geometry import Pose
-from .guard import verify_graph
+from .geometry import Pose, pose_jump
+from .guard import check_reference_input, verify_graph
 
 
 class StopMission(RuntimeError):
@@ -39,7 +39,7 @@ def rpc(name, timeout=1.5, allowed=None):
             if (time.monotonic() < end and not rospy.is_shutdown()
                     and (allowed is None or allowed())):
                 result.append(rospy.ServiceProxy(service, Trigger)())
-        except (rospy.ROSException, rospy.ServiceException, OSError) as exc:
+        except (rospy.ROSException, rospy.ServiceException, OSError, StopMission, ValueError) as exc:
             rospy.logerr("%s failed: %s", service, exc)
         finally:
             done.set()
@@ -65,7 +65,12 @@ class Link:
         self.awaiting_id = None
         self.ack = threading.Event()
         self.inputs = []
-        self.fence = self.verify()
+        controller = self.verify()
+        self.fence = controller["geofence"]
+        self.ref_ttl = min(.30, controller["pose_timeout"])
+        self.max_lead = controller["max_carrot_dist"]
+        self.approach_limits = self.approach_error = self.last_reference = None
+        self.ref_owned = False
         for name, kind in (("ready", Bool), ("state", String), ("arrived", Bool),
                            ("accepted_stamp", Time), ("reached_stamp", Time),
                            ("cancelled_stamp", Time), ("rejected_stamp", Time)):
@@ -77,7 +82,7 @@ class Link:
         self.subscribe("/precision/target", LandingTarget, self._target)
         self.pose_pub = rospy.Publisher("/uav_ctrl/cmd_pose", PoseStamped, queue_size=1)
         self.heartbeat = rospy.Publisher("/uav_ctrl/goal_heartbeat", Time, queue_size=1)
-        self.velocity = rospy.Publisher("/uav_ctrl/cmd_vel", TwistStamped, queue_size=1)
+        self.references = rospy.Publisher("/uav_ctrl/cmd_pose_ref", PoseStamped, queue_size=1)
         self.enable = rospy.Publisher("/precision/enable_vision", Bool, queue_size=1, latch=True)
         self.phase_pub = rospy.Publisher("/precision/phase", String, queue_size=5, latch=True)
         self.pad_pub = rospy.Publisher("/precision/pad_map", PointStamped, queue_size=1, latch=True)
@@ -87,11 +92,12 @@ class Link:
             self.ack_sub = self.subscribe("/uav_servo/ack", Int32, self._ack)
 
     def verify(self):
-        pubs = dict(rosgraph.Master(rospy.get_name()).getSystemState()[0])
+        pubs, subs, _ = rosgraph.Master(rospy.get_name()).getSystemState()
+        check_reference_input(dict(subs))
         config = rospy.get_param("/uav_ctrl_node")
         verify_graph(self.env, rosgraph.get_master_uri(), rospy.get_param("/use_sim_time", False),
-                     config, pubs, rospy.get_name(), bool(self.servo))
-        return config["geofence"]
+                     config, dict(pubs), rospy.get_name(), bool(self.servo))
+        return config
 
     def subscribe(self, topic, kind, callback):
         sub = rospy.Subscriber(topic, kind, callback, queue_size=5, tcp_nodelay=True)
@@ -99,6 +105,17 @@ class Link:
         return sub
 
     def save(self, key, value):
+        if key == "state":
+            with self._pose_lock:
+                if self.last_reference is not None:
+                    if value == "POSE_REF" and not self.approach_error:
+                        self.ref_owned = True
+                    elif self.ref_owned:
+                        # Do not miss a brief watchdog fallback between two mission ticks.
+                        self.ref_owned = False
+                        self.approach_error = "Lost POSE_REF: " + value
+                self.data[key] = (time.monotonic(), value)
+            return
         self.data[key] = (time.monotonic(), value)
 
     def get(self, key, age=0.5):
@@ -122,6 +139,10 @@ class Link:
             return
         with self._pose_lock:
             if (not self.poses or pose.stamp > self.poses[-1].stamp) and -0.08 <= now()-pose.stamp <= 0.35:
+                if self.approach_limits and self.poses:
+                    previous = self.poses[-1]
+                    if pose.stamp-previous.stamp > .35 or pose_jump(previous, pose, self.approach_limits):
+                        self.approach_error = "Discontinuous local pose during pad approach"
                 self.poses.append(pose)
                 self.save("pose", pose)
 
@@ -163,16 +184,31 @@ class Link:
         return p, v[1]
 
     def connected(self):
-        pubs = [self.pose_pub, self.velocity, self.heartbeat, self.enable]
+        pubs = [self.pose_pub, self.references, self.heartbeat, self.enable]
         if self.servo:
             pubs.append(self.servo_pub)
         return (self.get("camera") is True and all(p.get_num_connections() for p in pubs)
                 and all(s.get_num_connections() for s in self.inputs))
 
-    def check(self, allowed):
+    def fcu_state(self):
         fcu = self.get("fcu", 2.5)
-        if (rospy.is_shutdown() or self.state not in allowed or self.get("ready") is not True
-                or not fcu or not fcu.connected or not fcu.armed or fcu.mode != "OFFBOARD"):
+        if (not fcu or not fcu.connected or not fcu.header.stamp or
+                not -.08 <= now()-fcu.header.stamp.to_sec() <= 2.5):
+            raise StopMission("Stale or disconnected flight controller")
+        return fcu
+
+    def flight_guard(self):
+        """Keep authority and navigation checks active even during a deliberate PAUSED state."""
+        if self.approach_limits is not None:
+            self.check_approach()
+        fcu = self.fcu_state()
+        if rospy.is_shutdown() or not fcu.armed or fcu.mode != "OFFBOARD":
+            raise StopMission("Missing armed OFFBOARD authority")
+        return self.telemetry()
+
+    def check(self, allowed):
+        nav = self.flight_guard()
+        if self.state not in allowed or self.get("ready") is not True:
             raise StopMission("Controller unavailable or interrupted (%s)" % self.state)
         if self.goal is not None:
             if self.goal in (self.get("rejected_stamp"), self.get("cancelled_stamp")):
@@ -181,7 +217,7 @@ class Link:
             if t - self.last_beat >= 0.07:
                 self.heartbeat.publish(Time(data=self.goal))
                 self.last_beat = t
-        return self.telemetry()
+        return nav
 
     def owns_pose(self):
         return (self.state == "POSE_CTRL" and self.goal is not None
@@ -205,16 +241,72 @@ class Link:
         self.pose_pub.publish(msg)
         rospy.loginfo("map goal %.3f %.3f %.3f yaw %.1f", *waypoint)
 
-    def set_velocity(self, velocity):
-        msg = TwistStamped()
-        stamp = rospy.Time.now()
-        if stamp <= self.previous:
-            return
-        self.previous = msg.header.stamp = stamp
+    def confirmed_since(self, state, ready, since):
+        return (self.state == state and self.get("ready") is ready and
+                min(self.data["state"][0], self.data["ready"][0]) >= since)
+
+    def begin_approach(self, limits):
+        with self._pose_lock:
+            self.check_approach()
+            self.approach_limits = limits
+
+    def end_approach(self):
+        # Called only after uav_ctrl has accepted LAND. Stop monitoring its normal transition.
+        with self._pose_lock:
+            self.approach_limits = self.last_reference = self.approach_error = None
+            self.ref_owned = False
+
+    def check_approach(self):
+        if self.approach_error:
+            raise StopMission(self.approach_error)
+        if self.last_reference is not None:
+            stamp, wall = self.last_reference
+            if not (0. <= now()-stamp < self.ref_ttl and time.monotonic()-wall < self.ref_ttl):
+                self.approach_error = "Position reference stream interrupted"
+                raise StopMission(self.approach_error)
+
+    def navigation_fresh(self):
+        pose, speed = self.get("pose", .25), self.get("speed", .25)
+        t = now()
+        return (pose is not None and speed is not None and
+                -.08 <= t-pose.stamp <= .25 and -.08 <= t-speed[0] <= .25)
+
+    def _publish_reference(self, msg):
+        self.references.publish(msg)
+
+    def check_position(self, xyz):
+        if not all(math.isfinite(v) and self.fence[axis+"_min"] <= v <= self.fence[axis+"_max"]
+                   for axis, v in zip("xyz", xyz)):
+            raise StopMission("Position reference outside geofence")
+
+    def send_reference(self, reference, pose):
+        x, y, z, yaw = reference
+        self.check_position((x, y, z))
+        if (math.dist(pose.xyz, (x, y, z)) > self.max_lead or
+                (yaw is not None and not math.isfinite(yaw))):
+            raise StopMission("Position reference out of bounds")
+        msg = PoseStamped()
         msg.header.frame_id = "map"
-        v = msg.twist.linear
-        v.x, v.y, v.z = velocity
-        self.velocity.publish(msg)
+        pos = msg.pose.position
+        pos.x, pos.y, pos.z = x, y, z
+        if yaw is not None:
+            half = math.radians(yaw) / 2.
+            msg.pose.orientation.z, msg.pose.orientation.w = math.sin(half), math.cos(half)
+        # All four quaternion components stay zero when releasing heading.
+        with self._pose_lock:
+            self.check_approach()
+            if (self.approach_limits is None or self.goal is not None or
+                    self.state != ("POSE_REF" if self.ref_owned else "HOVER") or
+                    self.get("ready") is not True or not self.references.get_num_connections()):
+                raise StopMission("Position reference channel unavailable")
+            stamp = rospy.Time.now()
+            if stamp < self.previous:
+                raise StopMission("Position reference clock went backwards")
+            if stamp == self.previous:
+                return
+            self.previous = msg.header.stamp = stamp
+            self.last_reference = (stamp.to_sec(), time.monotonic())
+            self._publish_reference(msg)
 
     def _ack(self, msg):
         if msg.data == self.awaiting_id:

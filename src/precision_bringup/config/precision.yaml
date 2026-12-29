@@ -3,24 +3,35 @@ drop:
   enabled: true               # 双机任务需要本地舵机桥和命令回执
 
 landing:
-  pad_z_m: 0.0                # 着陆板平面在 map 下的高度
-  handoff_height_m: 0.40      # 飞控 map 高度减 pad_z_m，接近此值后检查降落移交
+  pad_z_m: 0.0                # 预期板面 map Z，用于排除明显错误的解算
+  handoff_height_m: 0.40      # 相对锁定板面高度，接近此值并稳定后移交飞控
   max_radius_m: 0.70          # 最后航点附近允许校位的半径
   max_plane_error_m: 0.22     # 视觉反算板面与配置高度的最大差
-  max_age_s: 0.23             # 仅采样期限制图像年龄
+  max_age_s: 0.35             # 仅采样期限制图像年龄
   acquire_timeout_s: 12       # 最多悬停采样的时间
   min_frames: 8               # 时间戳不同的内点，无需连续识别
   sample_window_s: 3.0        # 参与估计的图像时间窗口
-  min_sample_span_s: 0.35     # 首尾内点的最短间隔
+  max_sample_gap_s: 0.35      # 有效观测相隔过久时重新累计，允许漏帧
+  min_sample_span_s: 0.65     # 首尾内点的最短间隔
   max_pose_skew_s: 0.055      # 图像与前后飞控位姿各自的最大时间差
   max_scatter_m: 0.045        # 板心到三维中位数的最大内点距离
-  tracking_timeout_s: 45      # 锁点后按飞控位置校位及下降的时间上限
-  kp_xy: 1.45
-  ki_xy: 0.32                # 只在近中心累计，补偿持续小偏差
-  damping_xy: 0.32           # 飞控水平位移差分阻尼
-  max_xy_mps: 0.22
-  descent_mps: 0.15
-  align_m: 0.040
-  handoff_xy_m: 0.030         # 仅移交飞控时使用的更严格水平误差
-  pause_m: 0.060
-  stable_s: 0.55
+  max_yaw_scatter_deg: 5.0    # 限制有效观测的航向离散度
+  acquire_max_speed_mps: 0.085
+  max_tilt_deg: 10.0
+  max_pose_step_m: 0.10       # 从采样到移交，每两条相邻定位之间的上限
+  max_yaw_step_deg: 12.0
+
+  # 锁定后只发 cmd_pose_ref。水平、垂直、航向限速针对参考点。
+  tracking_timeout_s: 45      # 包含锁点后等候另一架、切换、校位和降高
+  align_yaw: true             # 首次下降前将机头对准印刷图案上方
+  yaw_offset_deg: 0.0         # 相对图案上方的附加偏航，逆时针为正
+  max_yaw_rate_deg_s: 15.0
+  yaw_tolerance_deg: 5.0
+  max_xy_mps: 0.20
+  descent_mps: 0.14
+  align_m: 0.080              # 开始、恢复下降的水平误差上限
+  pause_m: 0.110              # 超出后用实测高度刹停，再校正 XY
+  handoff_xy_m: 0.070         # LAND 移交前的水平误差上限
+  track_max_speed_mps: 0.12   # 进入下降或 LAND 前的实测三维速度上限
+  stable_poses: 5             # 需满足独立位姿数和连续时长
+  stable_s: 0.35

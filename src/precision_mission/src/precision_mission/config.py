@@ -106,30 +106,43 @@ def load_precision(path, vehicle):
     if data["drop"]["enabled"] is not True:
         raise ValueError("Dual ground delivery requires drop.enabled to be true")
     landing = data["landing"]
-    # Legacy sites used a continuous tracking timeout. It has no meaning once the pad is fixed.
-    landing.pop("loss_timeout_s", None)
-    for key, default in (("sample_window_s", 3.), ("min_sample_span_s", .35),
-                         ("max_scatter_m", .045), ("max_pose_skew_s", .055)):
+    # Old physical profiles used a velocity PI loop and held their existing heading.
+    for old in ("loss_timeout_s", "kp_xy", "ki_xy", "damping_xy"):
+        landing.pop(old, None)
+    defaults = dict(sample_window_s=3., min_sample_span_s=.35, max_sample_gap_s=.35, max_scatter_m=.045,
+                    max_pose_skew_s=.055, align_yaw=False, yaw_offset_deg=0.,
+                    max_yaw_scatter_deg=5., max_yaw_rate_deg_s=15., yaw_tolerance_deg=5.,
+                    max_pose_step_m=.10, max_yaw_step_deg=12., max_tilt_deg=10.,
+                    acquire_max_speed_mps=.085, track_max_speed_mps=.12, stable_poses=5)
+    for key, default in defaults.items():
         landing.setdefault(key, default)
     fields(landing, "pad_z_m handoff_height_m max_radius_m max_plane_error_m max_age_s "
-                    "acquire_timeout_s sample_window_s min_sample_span_s max_scatter_m max_pose_skew_s "
-                    "tracking_timeout_s min_frames kp_xy ki_xy damping_xy max_xy_mps descent_mps "
-                    "align_m handoff_xy_m pause_m stable_s", "landing")
+                    "acquire_timeout_s tracking_timeout_s min_frames max_xy_mps descent_mps "
+                    "align_m handoff_xy_m pause_m stable_s " + " ".join(defaults), "landing")
+    if type(landing["align_yaw"]) is not bool:
+        raise ValueError("align_yaw must be a YAML boolean")
+    number(landing["yaw_offset_deg"], "yaw_offset_deg", -360., 360.)
+    for name in ("max_yaw_scatter_deg", "yaw_tolerance_deg", "max_yaw_step_deg", "max_tilt_deg"):
+        number(landing[name], name, .1, 45.)
+    number(landing["max_yaw_rate_deg_s"], "max_yaw_rate_deg_s", .1, 90.)
+    number(landing["max_pose_step_m"], "max_pose_step_m", .01, .5)
+    for name in ("acquire_max_speed_mps", "track_max_speed_mps"):
+        number(landing[name], name, .01, .5)
+    integer(landing["stable_poses"], "stable_poses", 2, 100)
     number(landing["pad_z_m"], "pad_z_m")
     for name in ("acquire_timeout_s", "tracking_timeout_s", "stable_s"):
         number(landing[name], name, 0.05, 600)
-    for name in ("handoff_height_m", "max_radius_m", "max_plane_error_m", "kp_xy"):
+    for name in ("handoff_height_m", "max_radius_m", "max_plane_error_m"):
         number(landing[name], name, 0.01, 10)
     number(landing["max_age_s"], "max_age_s", 0.03, 0.4)
     number(landing["max_xy_mps"], "max_xy_mps", 0.01, 0.8)
     number(landing["descent_mps"], "descent_mps", 0.01, 0.4)
     number(landing["align_m"], "align_m", 0.005, 0.25)
     number(landing["handoff_xy_m"], "handoff_xy_m", 0.005, landing["align_m"])
-    number(landing["damping_xy"], "damping_xy", 0., 1.)
-    number(landing["ki_xy"], "ki_xy", 0., 1.)
     number(landing["pause_m"], "pause_m", 0.005, 0.5)
     integer(landing["min_frames"], "min_frames", 3, 100)
     number(landing["sample_window_s"], "sample_window_s", .1, landing["acquire_timeout_s"])
+    number(landing["max_sample_gap_s"], "max_sample_gap_s", .05, 3.)
     number(landing["min_sample_span_s"], "min_sample_span_s", .05, landing["sample_window_s"])
     number(landing["max_scatter_m"], "max_scatter_m", .002, min(.20, landing["max_radius_m"]))
     number(landing["max_pose_skew_s"], "max_pose_skew_s", .005, .1)

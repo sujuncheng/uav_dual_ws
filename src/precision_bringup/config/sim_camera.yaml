@@ -1,4 +1,5 @@
-# Reference only. Vision uses /iris/camera/rgb/camera_info from Gazebo.
+# Gazebo 和视觉节点共用的针孔相机。调整画幅时同步更新 K 和 P。
+# fx = fy，cx = (width + 1) / 2，cy = (height + 1) / 2，畸变系数全 0。
 image_width: 848
 image_height: 480
 camera_name: simulated_camera

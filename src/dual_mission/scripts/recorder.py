@@ -52,6 +52,7 @@ class Recorder:
                                      ("arm_sent_at", Time, "arm_request"), ("uav_ctrl/state", String, "controller"), ("precision/phase", String, "phase"),
                                      ("precision/enable_vision", Bool, "vision"), ("uav_ctrl/cmd_pose", PoseStamped, "goal"),
                                      ("uav_ctrl/reached_stamp", Time, "reached"), ("uav_ctrl/cmd_vel", TwistStamped, "velocity"),
+                                     ("uav_ctrl/cmd_pose_ref", PoseStamped, "reference"),
                                      ("precision/pad_map", PointStamped, "pad"),
                                      ("uav_servo/command", Int32MultiArray, "servo")):
                 self.subs.append(rospy.Subscriber(ns+topic, kind, self.callback, callback_args=(n, key),
@@ -89,6 +90,14 @@ class Recorder:
             if key == "goal":
                 self.log(n, key, id=msg.header.stamp.to_nsec(), xyz=xyz(msg.pose.position),
                          yaw=yaw(msg.pose.orientation), source=msg._connection_header["callerid"])
+                return
+            if key == "reference":
+                q = msg.pose.orientation
+                free = q.x == q.y == q.z == q.w == 0.
+                self.log(n, key, stamp=msg.header.stamp.to_nsec(), frame=msg.header.frame_id,
+                         xyz=xyz(msg.pose.position), yaw=None if free else yaw(q),
+                         valid_q=free or (q.x == q.y == 0. and abs(q.z*q.z+q.w*q.w-1.) < 1e-6),
+                         source=msg._connection_header["callerid"])
                 return
             if key == "pad":
                 self.log(n, key, xyz=xyz(msg.point), stamp=msg.header.stamp.to_nsec(),
@@ -134,7 +143,7 @@ class Recorder:
                 self.log(n, "invalid_frame", reason=obs.reason, stamp=obs.header.stamp.to_nsec())
                 cv2.imwrite(str(self.run/(key+"_raw.png")), self.bridge.imgmsg_to_cv2(raw, "bgr8"))
             return
-        if (raw._connection_header["callerid"] != "/gazebo" or info._connection_header["callerid"] != "/gazebo" or
+        if (len(obs.corners_px) != 8*len(obs.ids) or raw._connection_header["callerid"] != "/gazebo" or info._connection_header["callerid"] != "/gazebo" or
                 any(m.header.frame_id != n+"/camera_optical_frame" for m in (raw, info, debug, obs))):
             self.log(n, "bad_image")
             return

@@ -147,7 +147,7 @@ class Deployment:
             ensure_unused(self.master, "/leader")
         pubs = dict(self.master.getSystemState()[0])
         for topic in ("/mavros/state", "/Odometry", "/mavros/odometry/out", "/uav_ctrl/state",
-                      "/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_vel", "/uav_ctrl/goal_heartbeat",
+                      "/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_pose_ref", "/uav_ctrl/cmd_vel", "/uav_ctrl/goal_heartbeat",
                       "/uav_servo/command", "/precision/enable_vision", "/precision/phase",
                       "/mavros/setpoint_raw/local", "/mavros/setpoint_position/local",
                       "/mavros/setpoint_velocity/cmd_vel", "/mavros/setpoint_velocity/cmd_vel_unstamped"):

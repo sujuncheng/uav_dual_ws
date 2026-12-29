@@ -36,7 +36,7 @@ class PhysicalAircraft(GroundLink):
     def verify(self):
         # Link verifies before creating its command publishers.
         self.controller_uri = check_platform(self.site, self.sync.name)
-        return self.site.controls[self.sync.name]["geofence"]
+        return self.site.controls[self.sync.name]
 
     def verify_ownership(self):
         return check_platform(self.site, self.sync.name, owner=rospy.get_name())
@@ -88,7 +88,7 @@ class ManualPilot(RoundTrip):
             self.sync.guard()
             if returning:
                 io.ground_check(True)
-            if io.state in ("LINK_LOST", "LAND_FAILED", "RELEASED", "DISARMED", "HOVER", "POSE_CTRL", "VEL_CTRL"):
+            if io.state in ("LINK_LOST", "LAND_FAILED", "RELEASED", "DISARMED", "HOVER", "POSE_CTRL", "POSE_REF", "VEL_CTRL"):
                 raise StopMission("Unexpected controller state before manual authorization")
             if io.state == "WAIT_OFFBOARD" and io.connected() and io.get("localization") == "OK" and io.on_ground():
                 io.ground_check(returning, "WAIT_OFFBOARD")

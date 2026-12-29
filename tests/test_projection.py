@@ -6,6 +6,7 @@ import cv2
 import numpy as np
 
 from precision_vision.model import Board
+from precision_vision.plane import estimate_pad
 from precision_vision.detector import Detector
 from precision_mission.config import load_vehicle, load_precision
 from precision_mission.geometry import Pose, optical_to_flu, target_in_map
@@ -36,13 +37,23 @@ class TestProjection(unittest.TestCase):
                     half = np.deg2rad(heading / 2)
                     p = Pose(1., self.center + [.03, -.02, z],
                              np.array([0, 0, np.sin(half), np.cos(half)]))
-                    result = self.detector.detect(projection.render(p), projection.camera)
+                    quads = {}
+                    result = self.detector.detect(projection.render(p), projection.camera, outlines=quads)
                     self.assertIsNotNone(result.camera_m, str(result))
                     actual = target_in_map(p, self.cam["position_flu_m"],
                                            optical_to_flu(self.cam["correction_rpy_deg"]),
                                            result.camera_m)
                     np.testing.assert_allclose(actual[:2], self.center[:2], atol=.025)
                     self.assertLess(abs(actual[2]), .035 * z)
+                    # Exercise the constrained flight solver on the original print, including
+                    # nested-only and outer-only detections, with the camera mounting correction.
+                    pixels = np.vstack([quads[k] for k in result.ids]).ravel()
+                    center, yaw = estimate_pad(self.detector.board, projection.camera, result.ids,
+                                               pixels, p.xyz + p.rotation @ projection.offset,
+                                               p.rotation @ projection.camera_rot)
+                    np.testing.assert_allclose(center[:2], self.center[:2], atol=.025)
+                    self.assertLess(abs(center[2]), .035 * z)
+                    self.assertAlmostEqual(yaw, self.vehicle["simulation"]["pad_yaw_deg"], delta=2.)
 
     def test_lone_satellite_is_excluded_from_acquisition(self):
         projection = self.projector()

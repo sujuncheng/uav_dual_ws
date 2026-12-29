@@ -1,11 +1,14 @@
+import math
 import os
 from pathlib import Path
 import tempfile
 import unittest
 import xml.etree.ElementTree as ET
 
-from scripts.scene import prepare, validate_mount
-from test_plan import CTRL, MISSION, PRECISION
+from scripts.scene import prepare, stage_pad, validate_mount
+from dual_mission.config_paths import sim_templates
+from test_plan import CTRL, PRECISION
+from bench_profile import read, save
 
 PX4 = Path(os.environ.get("PX4_ROOT", Path.home()/"PX4-Autopilot"))
 MODELS = PX4/"Tools/simulation/gazebo-classic/sitl_gazebo-classic/models"
@@ -20,10 +23,41 @@ class TestField(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "uav2.*Iris"):
             validate_mount(MODELS, "uav2", {"position_flu_m": [.088, .006, -.012]}, 1.3)
 
+    def test_local_size_and_intrinsics_drive_rendering_and_vehicle_files(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            folder = Path(tmp)
+            sources = sim_templates(CTRL)
+            model = read(sources["sim.yaml"])
+            model["camera"]["fps"] = 12
+            model["board"].update(outer_size_m=.77, marker_size_m=.077, pitch_m=.22)
+            camera = read(sources["sim_camera.yaml"])
+            camera.update(image_width=960, image_height=540)
+            camera["camera_matrix"]["data"] = [520., 0., 480.5, 0., 520., 270.5, 0., 0., 1.]
+            camera["projection_matrix"]["data"] = [520., 0., 480.5, 0., 0., 520., 270.5, 0., 0., 0., 1., 0.]
+            for key, params in (("sim.yaml", model), ("sim_camera.yaml", camera)):
+                sources[key] = folder/key
+                save(sources[key], params)
+            run = folder/"archived"
+            run.mkdir()
+            prepare(run, MODELS, sources, PRECISION)
+            sdf = ET.parse(run/"models/precision_landing_pad/model.sdf")
+            self.assertEqual(sdf.findtext(".//mesh/scale"), "0.77 0.77 1")
+            for name in ("uav1", "uav2"):
+                sim = ET.parse(run/"models"/("depth_camera_"+name)/"depth_camera.sdf")
+                self.assertEqual(sim.findtext(".//camera/image/width"), "960")
+                self.assertEqual(sim.findtext(".//camera/image/height"), "540")
+                self.assertAlmostEqual(float(sim.findtext(".//horizontal_fov")), 2*math.atan(960/1040))
+                self.assertEqual(sim.findtext(".//sensor/update_rate"), "12")
+                unit = read(run/(name+".yaml"))
+                self.assertEqual(unit["board"], model["board"])
+                self.assertEqual(read(run/unit["camera"]["calibration_file"]), camera)
+            with self.assertRaisesRegex(ValueError, "比例"):
+                stage_pad(run, PRECISION, dict(model["board"], marker_size_m=.07))
+
     def test_two_airframes_and_only_expected_boards(self):
         with tempfile.TemporaryDirectory() as tmp:
             run = Path(tmp)
-            prepare(run, MODELS, MISSION, MISSION.with_name("simulation.yaml"), PRECISION, CTRL)
+            prepare(run, MODELS, sim_templates(CTRL), PRECISION)
             world = ET.parse(run/"dual.world").find("world")
             self.assertEqual(len(world.findall("include[name]")), 2)
             for index in range(2):

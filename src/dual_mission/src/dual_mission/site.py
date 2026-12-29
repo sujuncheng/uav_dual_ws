@@ -3,38 +3,22 @@ from dataclasses import dataclass
 import hashlib
 from pathlib import Path
 import re
-import shutil
 
 import rospkg
-import yaml
+from precision_mission.guard import check_reference_limits
 from precision_mission.config import fields, integer, load_precision, load_vehicle
 from precision_vision.model import load_yaml, number
 
 from .bootstrap import NAMES, team_addresses
+from .config_paths import populate, site_templates, vehicle_directory
 from .plan import check_approach, check_separation, make_route, mission_settings
 
 
 def create_site(folder):
     """Create a new review copy without overwriting field measurements."""
-    packages = rospkg.RosPack()
-    base = Path(packages.get_path("uav_ctrl"))/"config/uav_ctrl.yaml"
-    precision = Path(packages.get_path("precision_bringup"))/"config"
-    dual = Path(packages.get_path("dual_mission"))/"config"
-    mission = mission_settings(dual/"mission.yaml")
-    for name in NAMES:
-        del mission[name]["camera_position_flu_m"], mission[name]["servo"]
-    mission["startup_timeout_s"] = 180  # Includes the manual controller handover
+    base = Path(rospkg.RosPack().get_path("uav_ctrl"))/"config/uav_ctrl.yaml"
     folder.mkdir(parents=True, exist_ok=False)
-    shutil.copyfile(dual/"physical.example.yaml", folder/"team.yaml")
-    (folder/"mission.yaml").write_text(
-        "# 示例航线。按场地实测两个原点、轴向、航点与投放位置后再审核。\n"
-        + yaml.safe_dump(mission, sort_keys=False))
-    shutil.copyfile(precision/"precision.yaml", folder/"precision.yaml")
-    for name in NAMES:
-        directory = folder/name
-        directory.mkdir()
-        shutil.copyfile(precision/"physical.example.yaml", directory/"vehicle.yaml")
-        shutil.copyfile(base, directory/"control.yaml")
+    populate(folder, site_templates(base), physical=True)
 
 
 def check_team(team):
@@ -61,16 +45,11 @@ def check_controller(params):
             or params["geofence"].get("enable") is not True):
         raise ValueError("Require physical controller, monitored LIO, manual start, fence and no parameter writes")
     number(params["goal_heartbeat_timeout"], "goal_heartbeat_timeout", .3, 2.)
-    number(params["vel_cmd_timeout"], "vel_cmd_timeout", .15, .6)
+    check_reference_limits(params)
     for axis in "xyz":
         lo, hi = [number(params["geofence"][axis+suffix], axis+suffix) for suffix in ("_min", "_max")]
         if not lo <= 0. < hi:
             raise ValueError("Controller fence must include the local origin")
-
-
-def vehicle_directory(folder, team, name):
-    ref = Path(team[name].get("base_vehicle", name+"/lio")).expanduser()
-    return (folder/ref).resolve()
 
 
 @dataclass(frozen=True)

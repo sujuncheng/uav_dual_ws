@@ -8,7 +8,7 @@ from mavros_msgs.msg import ExtendedState, State
 import rospy
 from std_msgs.msg import Bool, String
 
-from precision_mission.guard import verify_graph
+from precision_mission.guard import check_reference_input, verify_graph
 from .network import local_master
 from .site import check_controller
 
@@ -26,6 +26,7 @@ def check_platform(site, name, peripherals=True, owner=None):
     check_fcu(master, site, name)
     params = master.getParam("/uav_ctrl_node")
     check_controller(params)
+    check_reference_input(subs)
     if (params.get("sim_auto_start") is not False or
             any(params.get(k) != v for k, v in site.controls[name].items())):
         raise RuntimeError("Running uav_ctrl settings differ from approved control.yaml")
@@ -58,7 +59,9 @@ def check_platform(site, name, peripherals=True, owner=None):
         for topic in topics:
             if pubs.get("/"+topic) != [node]:
                 raise RuntimeError("Wrong physical publisher on /"+topic)
-    for topic in ("uav_ctrl/cmd_pose", "uav_ctrl/cmd_vel", "uav_ctrl/goal_heartbeat",
+    if pubs.get("/uav_ctrl/cmd_vel"):
+        raise RuntimeError("Unexpected velocity publisher")
+    for topic in ("uav_ctrl/cmd_pose", "uav_ctrl/cmd_pose_ref", "uav_ctrl/goal_heartbeat",
                   "precision/enable_vision", "uav_servo/command"):
         if pubs.get("/"+topic, []) != ([owner] if owner else []):
             raise RuntimeError("Unexpected command ownership on /"+topic)

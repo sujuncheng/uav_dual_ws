@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 
 from precision_mission.config import check_view, fields, integer, load_precision, load_vehicle, vector
+from precision_mission.guard import check_reference_limits
 from precision_vision.model import load_yaml, number
 from uav_client import validate_mission
 
@@ -139,7 +140,9 @@ def check_approach(route, landing, fence):
 def load_plan(mission_file, precision, controller_file):
     cfg = mission_settings(mission_file)
     root = Path(precision) / "config"
-    fence = load_yaml(controller_file)["geofence"]
+    controller = load_yaml(controller_file)
+    check_reference_limits(controller)
+    fence = controller["geofence"]
     routes = {}
     for name in NAMES:
         vehicle = load_vehicle(root / "sim.yaml", "sim")
@@ -151,6 +154,11 @@ def load_plan(mission_file, precision, controller_file):
         check_approach(routes[name], landing, fence)
     check_separation(routes, landing["max_radius_m"], cfg["min_separation_m"])
     return cfg, routes, landing
+
+
+def load_run(run):
+    """All SITL processes read the same immutable run inputs, even after a manual wait."""
+    return load_plan(run/"mission.yaml", run, run/"config/control.yaml")
 
 
 def stages(route):

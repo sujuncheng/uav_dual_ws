@@ -6,7 +6,7 @@ import subprocess
 
 from precision_vision.model import load_yaml
 
-NAMES = ("uav1", "uav2")
+from .config_paths import AIRCRAFT as NAMES
 
 
 def team_addresses(team):

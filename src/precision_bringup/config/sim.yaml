@@ -1,4 +1,6 @@
-# 仅供 Gazebo Classic 仿真。相机与 PX4 iris_downward_depth_camera 模型对应。
+# 双机仿真在此调整 board、相机 fps 和标定文件（相对本文件）。两机共用同一款下视相机。
+# 两机的安装位置和舵机分别在 mission.yaml 中设置，板心和方向在 simulation.yaml 中设置。
+# 下方同类字段仅为独立视觉测试提供完整的机体样例，双机运行时会替换。
 environment: sim
 board:
   # 原始纹理的比例固定。改变外层尺寸时，小码和中心距需按 1/10 与 2/7 同比调整。
@@ -8,13 +10,13 @@ board:
   min_side_px: 13
   max_reprojection_px: 3.0
 camera:
-  frame_id: camera_link      # OpenNI 插件的光学图像帧名
+  frame_id: camera_link      # 双机启动时自动加机号并设置光学帧名
   position_flu_m: [0.108, 0.0, -0.010]
   correction_rpy_deg: [0, 0, 0]  # 相对正下视，图上方朝机头，绕机体轴的安装修正
   calibration_file: sim_camera.yaml
-  fps: 10                    # PX4 原版 depth_camera 的运行频率
+  fps: 10                    # Gazebo 相机帧率（Hz）
   device: simulated
-servo:
+servo:  # 双机仿真使用 mission.yaml 中各机的 servo
   position_flu_m: [0.11, 0.045, -0.09]   # 飞控原点到投放口
   channel: 0                 # 从 0 开始。其余通道每次都按 idle_deg 写入
   idle_deg: [90, 90, 90]     # 与 3 路或 6 路固件一致
@@ -23,6 +25,6 @@ servo:
   ack_timeout_s: 1.0
   port: simulated
   baud: 57600
-simulation:
+simulation:  # 双机仿真使用 simulation.yaml 中各机的码板位姿
   pad_xy_m: [0.22, -0.14]    # 独立于航点，故意与最后一点错开
   pad_yaw_deg: 24

@@ -10,9 +10,10 @@ import xml.etree.ElementTree as ET
 import numpy as np
 import rospkg
 import yaml
-from dual_mission.plan import NAMES, load_plan
+from dual_mission.config_paths import calibration_path, sim_sources
+from dual_mission.plan import NAMES, load_run
 from precision_mission.config import fields, vector
-from precision_vision.model import load_yaml, number
+from precision_vision.model import Camera, load_yaml, number
 
 
 def numbers(values):
@@ -121,6 +122,14 @@ def aircraft(run, models, name, index, route):
     plugin.find("robotNamespace").text = "/" + name
     plugin.find("frameName").text = camera["frame_id"]
     sensor.find("update_rate").text = str(camera["fps"])
+    intrinsics = Camera.from_yaml(camera["calibration_file"])
+    width, height, k = intrinsics.width, intrinsics.height, intrinsics.k
+    if (intrinsics.model != "plumb_bob" or len(intrinsics.d) != 5 or not np.allclose(
+            [k[0, 0], k[0, 2], k[1, 2]], [k[1, 1], (width+1)/2, (height+1)/2])):
+        raise ValueError("Gazebo pinhole requires fx=fy, cx=(width+1)/2, cy=(height+1)/2 and plumb_bob")
+    sensor.find("camera/image/width").text = str(width)
+    sensor.find("camera/image/height").text = str(height)
+    sensor.find("camera/horizontal_fov").text = str(2 * math.atan(width / (2 * k[0, 0])))
     model = sdf(models, "iris_downward_depth_camera").find("model")
     model.set("name", name)
     model.find("include[uri='model://iris']/uri").text = variant(run, models, "iris", name, iris)
@@ -146,10 +155,46 @@ def start_policy(sim, override="config"):
     return sim["sim_auto_start"]
 
 
-def prepare(run, models, mission, simulation, precision, controller, missing="", start_mode="config"):
-    cfg, routes, landing = load_plan(mission, precision, controller)
-    sim = load_yaml(simulation)
+def snapshot(run, sources, start_mode="config"):
+    """Take a portable copy before any ROS or PX4 process is started."""
+    config = run/"config"
+    config.mkdir()
+    for key in ("mission.yaml", "precision.yaml", "control.yaml", "sim.yaml"):
+        shutil.copyfile(sources[key], (run if key == "mission.yaml" else config)/key)
+    vehicle = load_yaml(config/"sim.yaml")
+    camera = calibration_path(sources, vehicle)
+    if vehicle["camera"]["calibration_file"] != "sim_camera.yaml":
+        vehicle["camera"]["calibration_file"] = "sim_camera.yaml"
+        (config/"sim.yaml").write_text(yaml.safe_dump(vehicle, sort_keys=False))
+    shutil.copyfile(camera, config/"sim_camera.yaml")
+    sim = load_yaml(sources["simulation.yaml"])
     auto = start_policy(sim, start_mode)
+    (run/"simulation.yaml").write_text(yaml.safe_dump(sim, sort_keys=False))
+    (run/"sim_auto_start").write_text(str(auto).lower()+"\n")
+    for key, path in sources.items():
+        print("[config]", key, "->", camera if key == "sim_camera.yaml" else path)
+    return sim
+
+
+def stage_pad(run, precision, board):
+    # The texture's outer black square is exactly one model unit. Preserve the printed ratios.
+    size = board["outer_size_m"]
+    if (not math.isclose(board["marker_size_m"], size/10, rel_tol=1e-5) or
+            not math.isclose(board["pitch_m"], size*2/7, rel_tol=1e-5)):
+        raise ValueError("sim.yaml 码板比例错误，marker_size_m 应为外码的 1/10，pitch_m 为 2/7")
+    model = "precision_landing_pad"
+    dest = run/"models"/model
+    shutil.copytree(precision/"models"/model, dest)
+    sdf_file = dest/"model.sdf"
+    pad = ET.parse(sdf_file).getroot()
+    pad.find(".//visual[@name='board']/geometry/mesh/scale").text = numbers([size, size, 1])
+    write(pad, sdf_file)
+
+
+def prepare(run, models, sources, precision, missing="", start_mode="config"):
+    sim = snapshot(run, sources, start_mode)
+    _, routes, landing = load_run(run)
+    stage_pad(run, precision, routes[NAMES[0]].vehicle["board"])
     scene = ET.parse(precision / "worlds/precision_landing.world").getroot()
     world = scene.find("world")
     world.find("gui/camera/pose").text = "-5.6 0 5.1 0 0.600 0"
@@ -171,10 +216,6 @@ def prepare(run, models, mission, simulation, precision, controller, missing="",
     for index, name in enumerate(NAMES):
         route = routes[name]
         validate_mount(models, name, route.vehicle["camera"], route.inbound[-1][2] - landing["pad_z_m"])
-        board = route.vehicle["board"]
-        if any(not math.isclose(board[k], v) for k, v in
-               (("outer_size_m", .70), ("marker_size_m", .07), ("pitch_m", .20))):
-            raise ValueError("Check 70 cm Gazebo board and nested marker dimensions")
         fields(sim[name], "pad_xy_m pad_yaw_deg", name)
         offset = vector(sim[name]["pad_xy_m"], "pad_xy_m", 2, 10)
         yaw = number(sim[name]["pad_yaw_deg"], "pad_yaw_deg", -360, 360)
@@ -194,25 +235,28 @@ def prepare(run, models, mission, simulation, precision, controller, missing="",
         world.append(drop)
         world.append(route_paint(name, route))
         world.append(aircraft(run, models, name, index, route))
-        (run / (name + ".yaml")).write_text(yaml.safe_dump(route.vehicle))
+        # The vision node resolves this relative to its archived vehicle file.
+        vehicle = deepcopy(route.vehicle)
+        vehicle["camera"]["calibration_file"] = "config/sim_camera.yaml"
+        (run / (name + ".yaml")).write_text(yaml.safe_dump(vehicle))
     write(scene, run / "dual.world")
-    shutil.copyfile(mission, run / "mission.yaml")
-    (run / "simulation.yaml").write_text(yaml.safe_dump(sim))
-    (run / "sim_auto_start").write_text(str(auto).lower()+"\n")
     print("[field] 2 PX4 instances, 2 cameras, home pads:", 1 if missing else 2)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    for arg in ("run", "models", "mission", "simulation"):
+    for arg in ("run", "models"):
         parser.add_argument(arg, type=Path)
+    for arg in ("mission", "simulation"):
+        parser.add_argument(arg, type=lambda value: Path(value) if value else None)
     parser.add_argument("--missing", choices=("", *NAMES), default="")
     parser.add_argument("--start-mode", choices=("config", "auto-start", "wait-start"), default="config")
     args = parser.parse_args()
     packages = rospkg.RosPack()
     try:
-        prepare(args.run, args.models, args.mission, args.simulation,
-                Path(packages.get_path("precision_bringup")),
-                Path(packages.get_path("uav_ctrl")) / "config/uav_ctrl.yaml", args.missing, args.start_mode)
-    except (OSError, ValueError, yaml.YAMLError) as err:
+        controller = Path(packages.get_path("uav_ctrl"))/"config/uav_ctrl.yaml"
+        inputs = sim_sources(args.mission, args.simulation, controller)
+        prepare(args.run, args.models, inputs, Path(packages.get_path("precision_bringup")),
+                args.missing, args.start_mode)
+    except (OSError, KeyError, TypeError, ValueError, yaml.YAMLError) as err:
         parser.error(str(err))

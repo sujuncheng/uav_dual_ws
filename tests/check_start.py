@@ -50,7 +50,7 @@ def run():
             reply = command(start+["--start"], ok=False)
             require("success: False" in reply, "A paused world must reject the trigger")
             command(enter+["rosservice", "call", "/gazebo/unpause_physics"])
-            delay = yaml.safe_load((source/"mission.yaml").read_text())["startup_timeout_s"]+2.
+            delay = yaml.safe_load((folder/"mission.yaml").read_text())["startup_timeout_s"]+2.
             print("[manual] waiting beyond startup timeout %.1fs" % delay, flush=True)
             time.sleep(delay)
             nodes = command(enter+["rosnode", "list"]).splitlines()

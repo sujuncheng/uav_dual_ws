@@ -4,6 +4,7 @@ set -eo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
 usage() {
     echo '用法: bash start_sim.sh [--gui|--headless] [--view [raw|debug|both]] [--wait-start|--auto-start] [--check] [--keep-open] [--mission FILE] [--simulation FILE]'
+    echo '默认读取 config/local，执行 bash init_local_config.sh --show 可查看路径'
     echo '手动模式下在第二个终端执行 bash start_sim.sh --start'
 }
 if [[ "${1:-}" == --start ]]; then
@@ -15,8 +16,9 @@ gui=false
 view=none
 keep=false
 check=false
-mission=src/dual_mission/config/mission.yaml
-sim=src/dual_mission/config/simulation.yaml
+# Leave unspecified inputs empty so scene.py resolves both local and package paths together.
+mission=""
+sim=""
 while (( $# )); do
     case "$1" in
         --gui) gui=true ;;

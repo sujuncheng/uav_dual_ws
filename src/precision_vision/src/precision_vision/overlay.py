@@ -28,7 +28,7 @@ def annotate(pixels, encoding, camera, phase, result, outlines):
             cv2.putText(canvas, value, xy, cv2.FONT_HERSHEY_SIMPLEX, scale, stroke, weight, aa)
 
     color = CYAN if result is None else AMBER
-    fixed = phase in ("PAD_LOCKED", "ALIGN", "DESCEND", "HANDOFF", "LAND_HOME", "HOME_LOCKED")
+    fixed = phase in ("PAD_LOCKED", "ALIGN", "DESCEND", "HOLD", "SETTLE", "HANDOFF", "LAND_HOME", "HOME_LOCKED")
     status = ("FIXED PAD" if fixed else "STANDBY") if result is None else result.reason.upper()
     target = None
     for ident, quad in outlines.items():

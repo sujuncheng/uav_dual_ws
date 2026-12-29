@@ -7,7 +7,7 @@ cd ~/uav_dual_ws
 bash start_physical.sh
 ```
 
-默认读取 `vehicles/field`。换场地时可以执行 `bash start_physical.sh vehicles/site_b`。程序自动确定机号和本机 ROS 地址，启动定位、飞控通信、控制器、相机和舵机桥，检查两机通信，并分配本轮任务编号。1 号机同时承担协调任务。**任务会驱动投放机构，两次起飞仍须飞手分别操作。** 新建档案默认拒绝启动正式任务。
+默认读取 `config/local/physical`。换场地时可以执行 `bash start_physical.sh config/local/site_b`。程序自动确定机号和本机 ROS 地址，启动定位、飞控通信、控制器、相机和舵机桥，检查两机通信，并分配本轮任务编号。1 号机同时承担协调任务。**任务会驱动投放机构，两次起飞仍须飞手分别操作。** 新建档案默认拒绝启动正式任务。
 
 ## 1. 每台电脑只构建两个工作空间
 
@@ -15,23 +15,26 @@ bash start_physical.sh
 
 ```bash
 # 缺少运行依赖时安装
-sudo apt install iproute2 util-linux ros-noetic-rosserial-python
-(cd ~/uav_base_ws && bash build.sh full)  # 需要包含 uav_cam.configuration 和机体相机档案的版本
+sudo apt install python3-yaml iproute2 util-linux ros-noetic-rosserial-python
+# 检出两个项目后就可以初始化，无需 ROS 环境或连接设备
+(cd ~/uav_dual_ws && bash init_local_config.sh && bash init_local_config.sh --show)
+(cd ~/uav_base_ws && bash build.sh full)  # 需要包含相机档案、cmd_pose_ref 及其断流保护的版本
 (cd ~/uav_dual_ws && bash build.sh -j4)
 ```
 
-底座使用其他路径时，在构建双机项目时指定 `UAV_BASE_WS`。运行时从编译后的环境定位底座，请保留底座源码与启动脚本。识别节点、视觉校位算法、消息、模型、外设入口均随本仓库部署。实机无需启动 Gazebo 或 PX4 SITL。
+若底座不在 `~/uav_base_ws`，在初始化和构建双机项目前设置 `UAV_BASE_WS`，例如 `export UAV_BASE_WS=/opt/uav_base_ws`。该变量用于查找控制器模板和编译依赖。各机的实测标定路径仍由 `team.yaml` 中的 `base_vehicle` 决定。运行时从编译后的环境定位底座，请保留底座源码与启动脚本。识别节点、视觉校位算法、消息、模型、外设入口均随本仓库部署。实机无需启动 Gazebo 或 PX4 SITL。
+
+升级要求两机的 `uav_base_ws` 都包含 `b1b1cf5` 引入的连续地图位置接口。确认本机运行的 `/uav_ctrl_node` 订阅 `/uav_ctrl/cmd_pose_ref`，预检会拒绝缺少该订阅的旧控制器和额外的 `/uav_ctrl/cmd_vel` 发布者。`precision_vision/LandingTarget` 新增 `corners_px`，ROS 消息校验值随之变化。请同步更新并重新编译两机的 `dual` 以及订阅此消息的外部程序，重新加载各自的工作空间环境。
 
 ## 2. 建立场地档案
 
-在一台电脑上初始化，然后将场地档案分发到两台机载电脑。重复初始化会保留现有文件并报错。`vehicles/` 已被 Git 忽略，需要单独备份和部署。
+两机都可在首次检出时运行 `bash init_local_config.sh`。在一处维护 `config/local/physical/` 的 7 份文件，调好后将整个场地目录同步给两台机载电脑。`config/local/` 与旧的 `vehicles/` 均被 Git 忽略，请单独备份。底座标定留在各自的机体档案内。
 
-```bash
-cd ~/uav_dual_ws
-bash start_physical.sh --init
-```
+- **查看与补齐**　`bash init_local_config.sh --show` 列出默认路径，不创建文件。重复初始化只补缺失项，已存在的文件不会被新版模板覆盖。若已验收的实机档案缺少文件，先核查并将 `physical_verified` 恢复为 `false`，再补齐并重新验收。
+- **旧工作空间**　没有 `config/local/physical` 时，实机入口兼容 `vehicles/field`。首次初始化会把普通的旧场地目录原样移入 `config/local/physical`，旧路径保留 WSL 兼容链接。用 Windows 编辑时进入新目录。原目录若为链接、挂载点、含符号链接，或 `base_vehicle` 使用带 `..` 的相对路径，则保留原位置，按 `--show` 输出维护。两处同时存在时默认使用新目录。迁移前退出所有任务并备份旧档案。
+- **其他场地**　编译后执行 `bash start_physical.sh --init config/local/site_b` 可创建独立的新档案，此命令拒绝覆盖已有目录。用 `bash start_physical.sh --validate config/local/site_b` 检查。指定目录时整套使用该目录，不从默认场地或仿真配置拼接缺少的文件。
 
-先填 [team.yaml 模板](../src/dual_mission/config/physical.example.yaml) 对应的 `vehicles/field/team.yaml`。下面的 IP、设备号和系统 ID 仅用于说明格式。
+先填 [team.yaml 模板](../src/dual_mission/config/physical.example.yaml) 对应的 `config/local/physical/team.yaml`。下面的 IP、设备号和系统 ID 仅用于说明格式。
 
 ```yaml
 physical_verified: false
@@ -93,7 +96,7 @@ bash start_camera.sh --vehicle config/vehicles/uav1 --calibrate
 cd ~/uav_dual_ws
 source devel/setup.bash
 python3 src/precision_vision/scripts/detect_image.py /path/to/raw.png \
-  --vehicle vehicles/field/uav1/vehicle.yaml \
+  --vehicle config/local/physical/uav1/vehicle.yaml \
   --base-vehicle ~/uav_base_ws/config/vehicles/uav1
 ```
 
@@ -111,6 +114,20 @@ python3 src/precision_vision/scripts/detect_image.py /path/to/raw.png \
 | `uav1/control.yaml`、`uav2/control.yaml` | 本机控制器与围栏。启用实机模式及 `/Odometry` 和 `/mavros/odometry/out` 监测，关闭仿真自启和动态修改飞控参数 |
 
 各机以启动定位时的位置为本机 `map` 原点，初始前 X、左 Y、上 Z，位置单位为米，角度单位为度。两机初始轴向需平行同向。`origin_xy_m` 是各自原点在公共场地中的偏移，程序只做平移。投放点和起点应位于同一水平面附近，地面锁桨后需满足 `|z| ≤ 0.30 m`。去程与返程保持同一定位原点，禁止在投放点重启定位。间距检查没有考虑全部定位漂移、链路延迟及动态障碍物。
+
+### 静态返航码板与降落参数
+
+在场地 `precision.yaml` 的 `landing` 中设置以下参数。新建档案使用[当前模板](../src/precision_bringup/config/precision.yaml)。已部署档案请保留现场实测值，两机同步修改后重新校验摘要。
+
+| 核对项 | 参数和判据 |
+|---|---|
+| 水平板与高度 | 核实 `vehicle.yaml` 的三项印刷尺寸。`pad_z_m` 是本机 `map` 中的预期板面高度，估计高度与其相差超过 `max_plane_error_m` 的帧会被剔除。移交目标为锁定板面 Z 加 `handoff_height_m`，默认 0.40 m。距地高度、机体参考点和相机高度要分开测量 |
+| 机头与印刷方向 | 新模板 `align_yaw` 为真，取从中心码 2 指向上方小码 4 的方向，加 `yaw_offset_deg`，绕 +Z 逆时针为正。设为假则校位时保持交接航向。首次降低 Z 后都释放偏航角控制，暂停重对准也不再追航向 |
+| 有效采样 | 模板要求 3 秒内至少 8 个不同时间戳的内点，覆盖至少 0.65 秒。`max_age_s` 限制单帧年龄，`max_sample_gap_s` 限制相邻有效观测的间隔。检查镜头时间戳与本机定位时间基准，旧帧或没有双侧匹配位姿的非同步帧会跳过 |
+| 参考与移交 | `max_xy_mps`、`descent_mps`、`max_yaw_rate_deg_s` 限制参考点的推进。`align_m`、`pause_m`、`handoff_xy_m` 是实测水平误差门限。`stable_s` 与 `stable_poses` 需同时满足。`tracking_timeout_s` 从本机锁点起计，包括等候对机和切换控制 |
+| 旧场地 | 未配置 `align_yaw` 时保持交接航向。已有的速度、时间和误差门限继续生效。旧 `kp_xy`、`ki_xy`、`damping_xy`、`loss_timeout_s` 会忽略，可从两机档案一起移除 |
+
+锁点后不再使用图像闭环。码板需静止、水平，定位须在锁点至落地期间维持同一个局部参考系。确认悬停视场内能看到中心码、外码或至少两个不同的已知小码。单侧码不会驱动横移搜寻。若已确定机头无对齐要求，可先关闭 `align_yaw`，减少进场转向。
 
 ## 3. 先检查网络，再做无桨联检
 
@@ -145,7 +162,7 @@ bash start_physical.sh --prepare
 3. 每段航点都要两机稳定到位才继续。到达各自目标点后请求降落，两机均确认落地、锁桨和投放口对位后，再按任务配置打开、等待并闭合。回执缺失时不会重发。
 4. 收到本机 pilot 的 `REPLACE_CONTROLLER` 阶段后，启动器独立核对地面、锁桨、控制器身份与 `LANDED` 状态，只更换本轮启动的本机控制器，保留定位、MAVROS、相机和串口。双方确认新会话并满足 `relaunch_delay_s` 后进入 `MANUAL_BACK`。
 5. 两位飞手再次确认解锁和模式。双机按原路径返回，先在 `BACK_1` 悬停，进入 `ACQUIRE` 后按图像时间戳解算本机固定落点。每机锁点后立即关闭识别，继续保持悬停直到两机都就绪。任一机采样失败，两机均不进入下降。
-6. 按[固定码板降落流程](../README.md#固定码板降落)以飞控定位校正 XY、低速下降并移交降落。可在本机查看 `/precision/phase`、`/precision/debug_image`、`/precision/pad_map`。锁点后 `/precision/target` 停止更新是预期行为，控制器和定位仍须正常。两机确认落地锁桨及 `COMPLETE` 后，本次启动的进程按顺序退出。实机不自动解锁或强制上锁。
+6. 按[固定码板降落流程](../README.md#固定码板降落)从实测悬停位置切入 `POSE_REF`，以本机定位校正 XY 和可选航向，低速下降并移交降落。可在本机查看 `/precision/phase`、`/precision/debug_image`、`/precision/pad_map`。锁点后 `/precision/target` 停止更新是预期行为，控制器和定位仍须正常。两机确认落地锁桨及 `COMPLETE` 后，本次启动的进程按顺序退出。实机不自动解锁或强制上锁。
 
 ## 5. 通信、故障和记录
 
@@ -163,6 +180,8 @@ bash start_physical.sh --prepare
 | 本机匹配数为零或二 | 用 `ip -4 addr` 对照两台机载电脑的局域网地址，排除误填雷达 IP 或双地址冲突 |
 | 缺少底座档案 | 检查本机 `base_vehicle`、雷达型号、四个底座文件和 `camera/`。相对路径以场地目录为准 |
 | `ACQUIRE` 超时 | 对照 `camera_ready`、`target.reason` 与任务日志。检查飞控位姿与图像时间差、板面高度、外参、内点数及悬停稳定性 |
+| 没有进入 `POSE_REF` | 核对是否在新底座运行，检查 `PAUSED` 和 `HOVER` 的新状态回报、空中状态、目标是否在围栏内以及 `max_carrot_dist`。交接前不得有其他指令源 |
+| `Lost POSE_REF` 或 `Position reference stream interrupted` | 检查 `/uav_ctrl/state`、`/uav_ctrl/ready`、`/uav_ctrl/cmd_pose_ref` 的时间戳与本机日志。控制器持权且定位正常时，断流超过 `min(0.30, pose_timeout)` 秒会保持当前位置。任务中止，飞手核实两机状态并接管，不自动恢复旧参考 |
 | 锁点后下降中止 | 检查 `localization_status`、位姿与速度时效、板心 XY 误差、围栏、协同心跳及控制器状态。若码板发生移动或定位原点改变，由飞手接管 |
 | 已有节点、仿真时钟、Master 地址不一致 | 确认现有任务状态，检查本机 11311 的使用者。不要混跑分步调试和自动入口 |
 | 等待配对或时间戳异常 | 检查两机是否都已启动同一种模式、网络双向可达、时钟同步及两侧配置摘要 |

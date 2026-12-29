@@ -44,9 +44,17 @@ def fcu(name):
                  ("mavros/local_position/pose", pose), ("mavros/local_position/velocity_local", speed),
                  ("Odometry", source), ("mavros/odometry/out", bridge))]
     target, arm_time = None, None
+    free_yaw_observed = False
 
     def command(msg):
-        nonlocal target
+        nonlocal target, free_yaw_observed
+        if msg.type_mask & PositionTarget.IGNORE_YAW:
+            if (msg.type_mask & (PositionTarget.IGNORE_PX | PositionTarget.IGNORE_PY | PositionTarget.IGNORE_PZ)
+                    or msg.velocity.x or msg.velocity.y or msg.velocity.z or msg.yaw_rate):
+                print("invalid free-yaw output", flush=True)
+            if not free_yaw_observed:
+                free_yaw_observed = True
+                print("free yaw at", msg.position.z, flush=True)
         target = msg
 
     def phase(msg):
@@ -59,7 +67,8 @@ def fcu(name):
             (ROOT/name/"replace").touch()
 
     def land(_request):
-        print("land request", p.x, p.y, p.z, flush=True)
+        q = pose.pose.orientation
+        print("land request", p.x, p.y, p.z, math.degrees(2*math.atan2(q.z, q.w)), flush=True)
         state.mode = "AUTO.LAND"
         return CommandTOLResponse(success=True, result=0)
 
@@ -83,8 +92,9 @@ def fcu(name):
                 p.z += target.velocity.z/40
             else:
                 p.x, p.y, p.z = target.position.x, target.position.y, target.position.z
-                pose.pose.orientation.z = math.sin(target.yaw/2.)
-                pose.pose.orientation.w = math.cos(target.yaw/2.)
+                if not target.type_mask & PositionTarget.IGNORE_YAW:
+                    pose.pose.orientation.z = math.sin(target.yaw/2.)
+                    pose.pose.orientation.w = math.cos(target.yaw/2.)
         ground.landed_state = 1 if p.z < .01 else 2
         stamp = rospy.Time.now()
         for pub, msg in channels:

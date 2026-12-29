@@ -45,13 +45,17 @@ class RoundTrip(PrecisionFlight):
             self.sync.guard()
             if guide is None:
                 return self.at_waypoint()
-            pose, speed = io.check(("VEL_CTRL",))
-            return (time.monotonic()-started < .12 and guide.handoff_valid(pose, speed))
+            self.check_deadline()
+            pose, speed = io.check(("POSE_REF",))
+            return (io.ref_owned and io.navigation_fresh() and
+                    time.monotonic()-started < .12 and guide.handoff_valid(pose, speed))
 
         if not valid():
             raise StopMission("Lost approach before landing")
         self.requested_land = True
         rpc("land", allowed=valid)
+        if guide is not None:
+            io.end_approach()
         io.goal = None
         io.enable.publish(False)
         io.phase("LAND_TARGET" if guide is None else "LAND_HOME")
@@ -64,7 +68,7 @@ class RoundTrip(PrecisionFlight):
         if now()-self.land_time > self.route["landing_timeout_s"] and not self.landed:
             raise StopMission("Missing landing confirmation")
         if io.state != "LANDED":
-            if self.landed or io.state not in ("POSE_CTRL" if target else "VEL_CTRL", "LANDING"):
+            if self.landed or io.state not in ("POSE_CTRL" if target else "POSE_REF", "LANDING"):
                 raise StopMission("Unconfirmed touchdown: " + str(io.state))
             return False
         ext = io.get("extended", 1.3)
@@ -108,7 +112,11 @@ class RoundTrip(PrecisionFlight):
         guide = self.acquire(self.plan.inbound[-1])
 
         # A fixed solution survives the peer wait and controller handover.
-        self.sync.wait("ACQUIRE", self.at_waypoint)
+        def ready():
+            self.check_deadline()
+            return self.at_waypoint() and io.navigation_fresh()
+
+        self.sync.wait("ACQUIRE", ready)
         self.track(guide)
         self.pad = guide.target.copy()
         self.land_request(guide)
