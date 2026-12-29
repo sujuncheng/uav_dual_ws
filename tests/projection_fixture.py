@@ -1,8 +1,8 @@
-"""Analytical pinhole test fixture only. Never launched or published to ROS."""
+"""Analytical pinhole fixture for unit tests and the isolated mock camera."""
 import cv2
 import numpy as np
 
-from precision_mission.geometry import optical_to_flu, rpy_deg
+from precision_mission.geometry import camera_rotation, optical_to_flu, rpy_deg
 from precision_vision.model import Camera
 
 
@@ -14,7 +14,7 @@ class Projector:
         cam = vehicle["camera"]
         self.camera = Camera.from_yaml(cam["calibration_file"])
         self.offset = np.array(cam["position_flu_m"])
-        self.camera_rot = optical_to_flu(cam["correction_rpy_deg"])
+        self.camera_rot = camera_rotation(cam)
         sim = vehicle["simulation"]
         origin = np.array(sim["pad_xy_m"] + [route["landing"]["pad_z_m"]])
         # Printed top points along +map X at yaw 0. Four measured outer black corners.

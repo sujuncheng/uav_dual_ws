@@ -8,7 +8,7 @@ import threading
 import cv2
 from cv_bridge import CvBridge
 from gazebo_msgs.msg import ModelStates
-from geometry_msgs.msg import PoseStamped, TwistStamped
+from geometry_msgs.msg import PointStamped, PoseStamped, TwistStamped
 from mavros_msgs.msg import ExtendedState, State
 import message_filters
 import rospy
@@ -52,6 +52,7 @@ class Recorder:
                                      ("arm_sent_at", Time, "arm_request"), ("uav_ctrl/state", String, "controller"), ("precision/phase", String, "phase"),
                                      ("precision/enable_vision", Bool, "vision"), ("uav_ctrl/cmd_pose", PoseStamped, "goal"),
                                      ("uav_ctrl/reached_stamp", Time, "reached"), ("uav_ctrl/cmd_vel", TwistStamped, "velocity"),
+                                     ("precision/pad_map", PointStamped, "pad"),
                                      ("uav_servo/command", Int32MultiArray, "servo")):
                 self.subs.append(rospy.Subscriber(ns+topic, kind, self.callback, callback_args=(n, key),
                                                   queue_size=10, tcp_nodelay=True))
@@ -88,6 +89,10 @@ class Recorder:
             if key == "goal":
                 self.log(n, key, id=msg.header.stamp.to_nsec(), xyz=xyz(msg.pose.position),
                          yaw=yaw(msg.pose.orientation), source=msg._connection_header["callerid"])
+                return
+            if key == "pad":
+                self.log(n, key, xyz=xyz(msg.point), stamp=msg.header.stamp.to_nsec(),
+                         frame=msg.header.frame_id, source=msg._connection_header["callerid"])
                 return
             if key == "velocity":
                 self.log(n, key, xyz=xyz(msg.twist.linear))
@@ -135,8 +140,7 @@ class Recorder:
             return
         self.log(n, "image", stamp=obs.header.stamp.to_nsec(), ids=list(obs.ids), offset=[obs.du, obs.dv],
                  center=xyz(obs.center_camera), reprojection=obs.reprojection_px)
-        label = "low" if obs.center_camera.z < .52 else "acquired"
-        prefix = n+"_"+label
+        prefix = n+"_acquired"
         if prefix in self.saved:
             return
         self.saved.add(prefix)

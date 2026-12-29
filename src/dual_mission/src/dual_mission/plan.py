@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 
-from precision_mission.config import fields, integer, load_precision, load_vehicle, vector
+from precision_mission.config import check_view, fields, integer, load_precision, load_vehicle, vector
 from precision_vision.model import load_yaml, number
 from uav_client import validate_mission
 
@@ -129,6 +129,8 @@ def mission_settings(mission_file):
 def check_approach(route, landing, fence):
     if route.outbound[0][2] <= landing["pad_z_m"] + landing["handoff_height_m"] + 0.08:
         raise ValueError("Home waypoint too low for vision")
+    if "camera" in route.vehicle:
+        check_view(route.vehicle, landing, route.outbound[0][2] - landing["pad_z_m"])
     for axis in "xy":
         if min(-fence[axis+"_min"], fence[axis+"_max"]) < landing["max_radius_m"]:
             raise ValueError("Visual approach outside controller fence")

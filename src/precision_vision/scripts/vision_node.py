@@ -15,6 +15,7 @@ from precision_vision.detector import Detection, Detector
 from precision_vision.model import Board, Camera, load_yaml
 from precision_vision.msg import LandingTarget
 from precision_vision.overlay import annotate
+from precision_vision.profile import base_camera
 
 
 def view_pixels(image):
@@ -52,14 +53,26 @@ class Vision:
     def __init__(self):
         path = rospy.get_param("~vehicle_file", "")
         self.expected = None
+        image_topic, info_topic = "/usb_cam/image_raw", "/usb_cam/camera_info"
         self.frame = "camera_optical_frame"
         if path:
             data = load_yaml(path)
             self.detector = Detector(Board(**data["board"]))
-            self.frame = data["camera"]["frame_id"]
-            calibration = data["camera"].get("calibration_file")
-            if calibration:
-                self.expected = Camera.from_yaml(Path(path).parent / Path(calibration).expanduser())
+            if data["environment"] == "physical":
+                vehicle = rospy.get_param("~base_vehicle", "")
+                if not vehicle or "camera" in data:
+                    raise ValueError("Physical vision requires only base_vehicle for camera settings")
+                camera = base_camera(vehicle)
+                image_topic, info_topic = camera["image_topic"], camera["info_topic"]
+                self.expected = camera["intrinsics"]
+                rospy.set_param("~camera_digest", camera["digest"])
+            elif data["environment"] == "sim":
+                camera = data["camera"]
+                calibration = Path(camera["calibration_file"]).expanduser()
+                self.expected = Camera.from_yaml(Path(path).parent / calibration)
+            else:
+                raise ValueError("Unexpected vision environment")
+            self.frame = camera["frame_id"]
             self.metric = True
         else:
             self.detector = Detector(Board(0.07, 0.20, 0.70))
@@ -75,9 +88,9 @@ class Vision:
             self.stage = rospy.Subscriber("/precision/phase", String, self.on_phase, queue_size=1)
             self.switch = rospy.Subscriber("/precision/enable_vision", Bool,
                                            self.enable, queue_size=1)
-        image = message_filters.Subscriber("/usb_cam/image_raw", Image, queue_size=1,
+        image = message_filters.Subscriber(image_topic, Image, queue_size=1,
                                            buff_size=16 * 1024 * 1024)
-        info = message_filters.Subscriber("/usb_cam/camera_info", CameraInfo, queue_size=4)
+        info = message_filters.Subscriber(info_topic, CameraInfo, queue_size=4)
         self.sync = message_filters.TimeSynchronizer([image, info], queue_size=5)
         self.sync.registerCallback(lambda im, ci: self.frames.append((im, ci)))
 
@@ -115,19 +128,14 @@ class Vision:
             return
         try:
             camera = Camera.from_info(info) if self.metric and info.K[0] else None
-            if self.expected is not None:
-                if (camera is None or (camera.width, camera.height) !=
-                        (self.expected.width, self.expected.height)
-                        or not np.allclose(camera.k, self.expected.k)
-                        or camera.d.shape != self.expected.d.shape
-                        or not np.allclose(camera.d, self.expected.d)):
-                    raise ValueError("CameraInfo does not match selected vehicle")
+            if self.expected is not None and not self.expected.matches(camera):
+                raise ValueError("CameraInfo does not match selected vehicle")
             pixels = view_pixels(image)
             self.ready.publish(camera is not None)
             result, outlines = None, {}
             if self.enabled:
                 result = self.detector.detect(mono(pixels, image.encoding), camera,
-                                              allow_satellite=True, outlines=outlines)
+                                              allow_satellite=False, outlines=outlines)
                 if self.enabled:
                     self.target.publish(message(header, result))
             self.preview(image, pixels, camera, result, outlines)

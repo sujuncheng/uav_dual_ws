@@ -1,4 +1,8 @@
+from collections import deque
 from pathlib import Path
+import threading
+from types import SimpleNamespace
+from unittest.mock import patch
 import unittest
 
 import numpy as np
@@ -6,6 +10,8 @@ import numpy as np
 from precision_mission.config import load_precision, load_vehicle
 from precision_mission.geometry import Pose, optical_to_flu, pose_at, rpy_deg, target_in_map
 from precision_mission.guidance import LandingGuide
+from precision_mission.link import Link, StopMission
+from rospy import Time
 
 
 CFG = Path(__file__).resolve().parents[1] / "src/precision_bringup/config"
@@ -33,6 +39,10 @@ class TestGeometry(unittest.TestCase):
         np.testing.assert_allclose(sample.xyz, [.5, 0, 1])
         self.assertAlmostEqual(abs(sample.yaw_deg), 180)
         self.assertIsNone(pose_at(history, 1.2))
+        self.assertIsNone(pose_at(history, .999))
+        self.assertIsNone(pose_at(history, 1.041))
+        self.assertIsNone(pose_at(history, 1.02, max_skew=.019))
+        self.assertIs(pose_at(history, 1.), history[0])
         self.assertIsNone(pose_at([pose(1), pose(1.2)], 1.1))
         self.assertIsNone(pose_at([], 1))
 
@@ -53,80 +63,151 @@ class TestGuidance(unittest.TestCase):
         self.guide = LandingGuide(self.params, vehicle["camera"], [0., 0., 1., 0.])
         self.t = 5.
 
-    def feed(self, xy=(0., 0.), z=1., pad_z=0., speed=0., valid=True):
-        self.t += .05
-        sample = pose(self.t, [0, 0, z])
-        # Independent pinhole-axis mapping for the nominal downward camera.
-        point = [-xy[1], .108 - xy[0], z - .01 - pad_z]
-        self.guide.observe(self.t, self.guide.frame, point if valid else None, [sample], self.t, self.t)
-        return self.guide.command(sample, speed, self.t, self.t)
+    def feed(self, xy=(0., 0.), pad_z=0., valid=True, gap=.06):
+        self.t += gap
+        point = [-xy[1], .108 - xy[0], .99 - pad_z] if valid else None
+        return self.guide.observe(self.t, self.guide.frame, point, [pose(self.t)], self.t)
 
-    def test_repeated_frames_do_not_acquire(self):
-        self.feed()
-        for _ in range(10):
-            self.assertFalse(self.guide.observe(self.t, self.guide.frame, [0, 0, 1],
-                                                [pose(self.t)], self.t, self.t))
-        self.assertFalse(self.guide.locked(self.t, self.t))
+    def lock(self, xy=(0., 0.), pad_z=0.):
+        for _ in range(self.params["min_frames"]):
+            self.assertTrue(self.feed(xy, pad_z))
+        self.assertTrue(self.guide.locked)
 
-    def test_alignment_speed_and_descent(self):
+    def command(self, x=0., y=0., z=1., speed=0., dt=.05):
+        self.t += dt
+        return self.guide.command(pose(self.t, [x, y, z]), speed)
+
+    def test_repeated_and_short_bursts_do_not_acquire(self):
+        self.assertTrue(self.feed())
         for _ in range(15):
-            c = self.feed((.36, -.23))
+            self.assertFalse(self.guide.observe(self.t, self.guide.frame, [0, 0, 1],
+                                                [pose(self.t)], self.t))
+            self.feed(gap=.005)
+        self.assertFalse(self.guide.locked)
+        self.assertEqual(self.guide.reason, "short_sample_span")
+        with self.assertRaisesRegex(ValueError, "No fixed"):
+            self.command()
+
+    def test_nonconsecutive_observations_reject_outlier_and_freeze(self):
+        self.feed((.36, -.22))
+        for i in range(self.params["min_frames"]):
+            self.feed(valid=False)
+            self.feed((.145 if i % 2 else .155, -.06))
+        self.assertTrue(self.guide.locked)
+        self.assertEqual(self.guide.count, 8)
+        self.assertFalse(self.feed((-.1, .2)))
+        self.assertFalse(self.feed(valid=False, gap=10.))
+        np.testing.assert_allclose(self.guide.target, [.15, -.06, 0.], atol=1e-8)
+        with self.assertRaises(ValueError):
+            self.guide.target[0] = 0.
+        self.assertEqual(self.command().phase, "ALIGN")
+
+    def test_incoherent_or_sparse_observations_do_not_lock(self):
+        for i in range(24):
+            self.feed((.11 if i % 2 else -.14, 0.))
+        self.assertFalse(self.guide.locked)
+        for _ in range(12):
+            self.feed(gap=.6)
+        self.assertLess(self.guide.count, self.params["min_frames"])
+        self.assertFalse(self.guide.locked)
+
+    def test_interpolate_each_image_before_combining(self):
+        for i in range(8):
+            self.t += .1
+            yaw = 5*i
+            x = .005*i
+            history = [pose(self.t-.02, [x-.003, 0, 1], yaw-2),
+                       pose(self.t+.02, [x+.003, 0, 1], yaw+2)]
+            # Pixel-derived camera translation at the midpoint, not at receipt time.
+            fwd, left, up = rpy_deg([0, 0, -yaw]) @ [.19-x, -.12, -1.]
+            point = [-left, .108-fwd, -up-.01]
+            self.assertTrue(self.guide.observe(self.t, self.guide.frame, point, history, self.t+.12))
+        np.testing.assert_allclose(self.guide.target, [.19, -.12, 0.], atol=1e-7)
+
+    def test_bad_timing_geometry_or_point_do_not_count(self):
+        self.assertFalse(self.feed((1., 0.)))
+        self.assertFalse(self.feed(pad_z=.35))
+        for frame, point, delay, skew in [("other", [0, 0, 1], .01, .01),
+                                          (self.guide.frame, [0, 0, 1], .24, .01),
+                                          (self.guide.frame, [0, 0, 1], .1, .09),
+                                          (self.guide.frame, [np.nan, 0, 1], .1, .02),
+                                          (self.guide.frame, [0, 0, -1], .1, .02)]:
+            self.t += .1
+            history = [pose(self.t-skew), pose(self.t+skew)]
+            self.assertFalse(self.guide.observe(self.t, frame, point, history, self.t+delay))
+        self.assertEqual(self.guide.count, 0)
+
+    def test_no_vision_during_alignment_descent_or_handoff(self):
+        self.lock((.26, -.13), pad_z=-.12)
+        c = self.command()
         self.assertEqual(c.phase, "ALIGN")
-        self.assertGreater(c.velocity[0], 0)
-        self.assertLess(c.velocity[1], 0)
-        self.assertEqual(c.velocity[2], 0)
-        self.assertLessEqual(np.linalg.norm(c.velocity[:2]), self.params["max_xy_mps"] + 1e-6)
-        for _ in range(25):
-            c = self.feed(speed=.2)
-        self.assertNotEqual(c.phase, "DESCEND")
+        self.assertGreater(c.velocity[0], 0.)
+        self.assertLess(c.velocity[1], 0.)
+        self.assertEqual(c.velocity[2], 0.)
+        self.assertLessEqual(np.linalg.norm(c.velocity[:2]), self.params["max_xy_mps"]+1e-6)
+        for i in range(20):
+            self.command(.013*(i+1), -.0065*(i+1), speed=.2)
         for _ in range(20):
-            c = self.feed()
+            self.assertEqual(self.command(.26, -.13, speed=.2).phase, "ALIGN")
+            self.assertEqual(self.command(.26, -.13, dt=0).phase, "ALIGN")
+        for _ in range(20):
+            c = self.command(.26, -.13)
         self.assertEqual(c.phase, "DESCEND")
         self.assertAlmostEqual(c.velocity[2], -self.params["descent_mps"])
-        for _ in range(6):
-            c = self.feed((0.10, 0))
+        c = self.command(.33, -.13)
         self.assertEqual(c.phase, "ALIGN")
         self.assertEqual(c.velocity[2], 0.)
-
-    def test_invalid_frame_brakes_and_requires_reacquisition(self):
+        for i in range(60):
+            c = self.command(.26, -.13, z=1.-.01*i)
+        self.assertEqual(c.phase, "DESCEND")
         for _ in range(22):
-            c = self.feed()
-        self.assertEqual(c.phase, "DESCEND")
-        c = self.feed(valid=False)
-        self.assertEqual(c.phase, "HOLD_LOST")
-        self.assertEqual(c.velocity, (0., 0., 0.))
-        self.assertEqual(self.feed().phase, "HOLD_LOST")
-        for _ in range(6):
-            c = self.feed()
-        self.assertEqual(c.phase, "ALIGN")
-
-    def test_stale_frame_and_bad_geometry(self):
-        for _ in range(8):
-            self.feed()
-        self.assertFalse(self.guide.locked(self.t, self.t + .5))
-        for _ in range(16):
-            self.assertEqual(self.feed((1., 0.)).phase, "HOLD_LOST")
-            self.assertEqual(self.feed(pad_z=.35).phase, "HOLD_LOST")
-        for frame, point, history in [("other", [0, 0, 1], [pose(8.)]),
-                                      (self.guide.frame, [0, 0, 1], []),
-                                      (self.guide.frame, [np.nan, 0, 1], [pose(8.)]),
-                                      (self.guide.frame, [0, 0, -1], [pose(8.)])]:
-            self.t += .05
-            self.assertFalse(self.guide.observe(self.t, frame, point, history, self.t, self.t))
-
-    def test_visual_height_and_final_stability(self):
-        for _ in range(42):
-            c = self.feed(z=.34, pad_z=-.12)
-        self.assertEqual(c.phase, "DESCEND")
-        self.assertLess(c.velocity[2], 0.)
-        for _ in range(35):
-            c = self.feed(z=.23, pad_z=-.12)
+            c = self.command(.26, -.13, z=.41)
         self.assertEqual(c.phase, "HANDOFF")
         self.assertEqual(c.velocity, (0., 0., 0.))
+        self.assertTrue(self.guide.handoff_valid(pose(self.t, [.26, -.13, .41]), .01))
+        self.assertFalse(self.guide.handoff_valid(pose(self.t, [.26, -.13, .41]), .18))
+        self.assertFalse(self.guide.handoff_valid(pose(self.t, [.30, -.13, .41]), .01))
 
-    def test_aircraft_outside_tracking_area(self):
-        with self.assertRaises(ValueError):
-            self.guide.command(pose(1., (1., 0., 1.)), 0., 1., 1.)
+    def test_replayed_pose_cannot_advance_stability(self):
+        self.lock()
+        self.command()
+        for _ in range(35):
+            self.assertEqual(self.command(dt=0).phase, "ALIGN")
+        with self.assertRaisesRegex(ValueError, "Discontinuous"):
+            self.command(dt=.45)
+
+    def test_position_jump_bounds_and_handoff_floor(self):
+        self.lock()
+        self.command()
+        with self.assertRaisesRegex(ValueError, "outside"):
+            self.command(x=1.)
+        with self.assertRaisesRegex(ValueError, "Below"):
+            self.command(z=.28)
+        with self.assertRaisesRegex(ValueError, "Discontinuous"):
+            self.command(x=.4)
+
+
+class TestImageQueue(unittest.TestCase):
+    @patch("precision_mission.link.now", return_value=5.03)
+    def test_wait_for_second_pose_skip_before_enable_and_discard_stale(self, clock):
+        io = Link.__new__(Link)
+        io._pose_lock = threading.Lock()
+        io.targets = deque()
+        io.poses = deque([pose(5.)])
+        for t in (4.80, 4.99, 5.01, 5.02):
+            io._target(SimpleNamespace(header=SimpleNamespace(stamp=Time.from_sec(t))))
+        self.assertEqual(io.observations(5., .23), ([], []))
+        io.poses.append(pose(5.015))
+        frames, history = io.observations(5., .23)
+        self.assertEqual(len(frames), 1)
+        self.assertIsNotNone(pose_at(history, frames[0].header.stamp.to_sec()))
+        clock.return_value = 5.4
+        io.poses.append(pose(5.025))
+        self.assertEqual(io.observations(5., .23), ([], []))
+        self.assertEqual(len(io.targets), 0)
+        io.data = {}
+        with self.assertRaisesRegex(StopMission, "Stale"):
+            io.telemetry()
 
 
 if __name__ == "__main__":

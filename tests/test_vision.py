@@ -23,6 +23,17 @@ class TestNestedPad(unittest.TestCase):
         cls.camera = Camera(800, 600, [575., 0., 406., 0., 605., 290., 0., 0., 1.],
                             [-0.08, 0.03, 0.001, -0.001, 0.0])
 
+    def test_raw_calibration_requires_matching_model_size_k_and_d(self):
+        cam = self.camera
+        other = Camera(cam.width, cam.height, cam.k.copy(), cam.d.copy())
+        self.assertTrue(cam.matches(other))
+        self.assertFalse(cam.matches(None))
+        for field, value in (("width", 640), ("height", 520), ("model", "rational_polynomial"),
+                             ("d", cam.d[:-1]), ("d", cam.d+.01), ("k", cam.k*1.1)):
+            item = Camera(cam.width, cam.height, cam.k, cam.d)
+            setattr(item, field, value)
+            self.assertFalse(cam.matches(item), field)
+
     def test_artwork(self):
         result = self.detector.detect(self.gray)
         self.assertEqual(result.ids, (1, 2, 3, 4, 5))

@@ -22,6 +22,10 @@ def check(condition, reason):
 def inspect_graphs(masters):
     for name in NAMES:
         pubs = dict(masters[name].getSystemState()[0])
+        index = name[-1]
+        for endpoint in ("raw", "info"):
+            check(pubs.get("/down"+index+"/"+endpoint) == ["/uav_cam_node"], "Wrong camera profile")
+        check(not pubs.get("/usb_cam/image_raw"), "Unexpected fallback to default image topic")
         check(pubs.get("/dual/step") == ["/leader"], "Missing leader")
         check(pubs.get("/uav2/progress") == ["/uav2/pilot"], "Missing peer progress")
         check(bool(pubs.get("/uav1/progress")) == (name == "uav1"), "Unexpected uav1 export")
@@ -239,6 +243,10 @@ def verify_result(site, path, run, controllers=None):
         check([s for s in servo if s.startswith("servo ")] == ["servo (90, 90, 90)", "servo "+opened,
                                                                "servo (90, 90, 90)"], "Wrong local servo sequence")
         if controllers:
+            log = (run/(name+"_mavros.log")).read_text().splitlines()
+            land = [tuple(map(float, s.split()[2:])) for s in log if s.startswith("land request")]
+            check(len(land) == 2 and abs(land[1][0]-(.14 if name == "uav1" else -.14)) < .04
+                  and abs(land[1][1]+.06) < .04, "Did not land on fixed bench target")
             check(controllers[name].poll() is None, "Mission stopped the external controller")
         for stage in ("MANUAL_OUT", "MANUAL_BACK"):
             check(any(e.get("vehicle") == name and e["stage"] == stage and e["event"] == "READY"

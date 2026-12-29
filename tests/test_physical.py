@@ -5,7 +5,10 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import numpy as np
 from mavros_msgs.msg import State
+from precision_mission.geometry import camera_rotation, optical_to_flu
+from dual_mission.bootstrap import validation_vehicle
 from precision_mission.link import StopMission
 from rospy import Time
 
@@ -59,8 +62,55 @@ class TestSite(unittest.TestCase):
         self.assertEqual(load_site(copy).authorize("trial"), site.authorize("trial"))
         with self.assertRaises(ValueError):
             site.authorize("../a")
-        self.change("uav2/camera.yaml", "camera_name", "another")
-        self.assertNotEqual(load_site(self.folder).authorize("trial"), site.authorize("trial"))
+        self.change("uav2/lio/camera/intrinsics.yaml", "camera_name", "another")
+        updated = load_site(self.folder)
+        self.assertEqual(updated.authorize("trial"), site.authorize("trial"))
+        self.assertNotEqual(updated.fingerprint("uav2"), site.fingerprint("uav2"))
+        self.assertEqual(updated.fingerprint("uav1"), site.fingerprint("uav1"))
+
+    def test_only_local_camera_is_needed_on_each_host(self):
+        team_digest = load_site(self.folder).digest
+        (self.folder/"uav2/lio").rename(self.folder/"uav2/off-board")
+        with patch("dual_mission.bootstrap.local_addresses", return_value={"192.0.2.11"}):
+            self.assertEqual(validation_vehicle(self.folder), "uav1")
+            site = load_site(self.folder, validation_vehicle(self.folder))
+        self.assertEqual(site.digest, team_digest)
+        self.assertNotIn("camera", site.routes["uav2"].vehicle)
+        self.assertEqual(site.routes["uav1"].vehicle["camera"]["image_topic"], "/down1/raw")
+        with self.assertRaises(FileNotFoundError):
+            load_site(self.folder, "uav2")
+        with patch("dual_mission.bootstrap.local_addresses", return_value=set()):
+            self.assertIsNone(validation_vehicle(self.folder))
+
+    def test_calibration_override_and_mount_convention(self):
+        cam = self.folder/"uav1/lio/camera"
+        (cam/"intrinsics.yaml").rename(cam/"actual.yaml")
+        with self.assertRaisesRegex(ValueError, "Missing intrinsics"):
+            load_site(self.folder, "uav1")
+        self.change("uav1/lio/camera/camera.yaml", "calibration_file", "actual.yaml")
+        unit = load_site(self.folder, "uav1").routes["uav1"].vehicle
+        self.assertEqual(Path(unit["camera"]["calibration_file"]), cam/"actual.yaml")
+        self.assertEqual(unit["camera"]["position_flu_m"], [.03, -.015, -.01])
+        np.testing.assert_allclose(camera_rotation(unit["camera"]), optical_to_flu([0, 0, 0]), atol=1e-9)
+        self.change("uav1/lio/camera/extrinsics.yaml", "mount_xyz_q", [.04, .01, -.05, -.5, .5, .5, .5])
+        self.change("uav1/lio/camera/camera.yaml", "publish_tf", False)
+        changed = load_site(self.folder, "uav1").routes["uav1"].vehicle["camera"]
+        np.testing.assert_allclose(camera_rotation(changed), optical_to_flu([0, 0, 90]), atol=1e-9)
+
+    def test_no_low_altitude_field_of_view_requirement(self):
+        # A 24 cm offset cannot see the centre marker at handoff, but sees it at acquisition.
+        self.change("uav1/lio/camera/extrinsics.yaml", "mount_xyz_q", [.24, 0., -.01, 0, .70710678, 0, .70710678])
+        site = load_site(self.folder, "uav1")
+        self.assertEqual(site.landing["handoff_height_m"], .4)
+
+    def test_invalid_sampling_parameters_refused(self):
+        for key, value in (("min_frames", 2), ("max_pose_skew_s", .4), ("max_scatter_m", .7),
+                           ("sample_window_s", 14), ("min_sample_span_s", 3.1), ("stable_s", -.1)):
+            original = (self.folder/"precision.yaml").read_text()
+            self.change("precision.yaml", "landing."+key, value)
+            with self.subTest(key=key), self.assertRaises(ValueError):
+                load_site(self.folder, "uav1")
+            (self.folder/"precision.yaml").write_text(original)
 
     def test_reject_sim_or_interchanged_profiles(self):
         invalid = [
@@ -70,9 +120,15 @@ class TestSite(unittest.TestCase):
             ("uav1/control.yaml", "use_ext_odom", False),
             ("uav1/control.yaml", "sim_auto_start", True),
             ("uav2/control.yaml", "geofence.x_max", 1.0),
-            ("uav2/camera.yaml", "camera_name", "simulated_camera"),
+            ("uav2/lio/camera/intrinsics.yaml", "camera_name", "simulated_camera"),
             ("uav1/vehicle.yaml", "environment", "sim"),
-            ("uav2/vehicle.yaml", "camera.calibration_file", "../uav1/camera.yaml"),
+            ("uav2/vehicle.yaml", "camera", {"calibration_file": "camera.yaml"}),
+            ("uav2/lio/camera/camera.yaml", "device_id", "/dev/testServo"),
+            ("uav2/lio/camera/camera.yaml", "width", 320),
+            ("uav2/lio/camera/camera.yaml", "info_topic", "/down2/raw"),
+            ("uav2/lio/camera/camera.yaml", "calibration_file", ""),
+            ("uav2/lio/camera/extrinsics.yaml", "mount_xyz_q", []),
+            ("uav2/lio/camera/extrinsics.yaml", "mount_xyz_q", [0, 0, 0, 0, 0, 0, 1]),
             ("uav2/vehicle.yaml", "servo.port", "/dev/testFCU"),
             ("mission.yaml", "uav2.origin_xy_m", [0., 1.49]),
             ("mission.yaml", "uav1.camera_position_flu_m", [0, 0, 0]),

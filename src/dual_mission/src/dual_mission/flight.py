@@ -45,14 +45,8 @@ class RoundTrip(PrecisionFlight):
             self.sync.guard()
             if guide is None:
                 return self.at_waypoint()
-            age = self.landing["max_age_s"]
-            frame = io.get("target", age)
-            return (time.monotonic()-started < min(age, .12) and
-                    io.state == "VEL_CTRL" and io.get("ready") is True and
-                    guide.locked(now(), time.monotonic()) and not guide.auxiliary and
-                    frame is not None and frame.metric_valid and frame.detected and
-                    frame.reason == "ok" and frame.header.frame_id == guide.frame and
-                    -.03 <= now()-frame.header.stamp.to_sec() <= age)
+            pose, speed = io.check(("VEL_CTRL",))
+            return (time.monotonic()-started < .12 and guide.handoff_valid(pose, speed))
 
         if not valid():
             raise StopMission("Lost approach before landing")
@@ -113,11 +107,8 @@ class RoundTrip(PrecisionFlight):
         io = self.link
         guide = self.acquire(self.plan.inbound[-1])
 
-        def locked():
-            self.observe(guide, 0.)
-            return self.at_waypoint() and not guide.auxiliary and guide.locked(now(), time.monotonic())
-
-        self.sync.wait("ACQUIRE", locked)
+        # A fixed solution survives the peer wait and controller handover.
+        self.sync.wait("ACQUIRE", self.at_waypoint)
         self.track(guide)
         self.pad = guide.target.copy()
         self.land_request(guide)

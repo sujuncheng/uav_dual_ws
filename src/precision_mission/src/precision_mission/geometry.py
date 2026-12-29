@@ -19,6 +19,13 @@ def optical_to_flu(correction_rpy_deg):
     return rpy_deg(correction_rpy_deg) @ nominal
 
 
+def camera_rotation(camera):
+    """Static base_link <- camera_link <- optical frame, as published by uav_cam."""
+    if "mount_q" in camera:
+        return quaternion_matrix(camera["mount_q"]) @ quaternion_matrix([-.5, .5, -.5, .5])
+    return optical_to_flu(camera["correction_rpy_deg"])
+
+
 def quaternion_matrix(xyzw):
     q = np.asarray(xyzw, dtype=float)
     norm = np.linalg.norm(q)
@@ -51,7 +58,7 @@ class Pose:
         xyz = np.array([pos.x, pos.y, pos.z])
         q = np.array([att.x, att.y, att.z, att.w])
         stamp = msg.header.stamp.to_sec()
-        if (msg.header.frame_id != "map" or stamp <= 0 or
+        if (msg.header.frame_id != "map" or not math.isfinite(stamp) or stamp <= 0 or
                 not np.isfinite(xyz).all() or not 0.97 <= np.linalg.norm(q) <= 1.03):
             raise ValueError("Invalid map pose")
         return cls(stamp, xyz, q)
@@ -61,12 +68,14 @@ def pose_at(history, stamp, max_skew=0.055):
     """Interpolate short pose intervals including the q/-q wrap at 180 degrees."""
     if not history:
         return None
-    if stamp <= history[0].stamp:
-        return history[0] if history[0].stamp - stamp <= max_skew else None
-    if stamp >= history[-1].stamp:
-        return history[-1] if stamp - history[-1].stamp <= max_skew else None
-    for a, b in zip(reversed(history[:-1]), reversed(history[1:])):
-        if a.stamp <= stamp <= b.stamp:
+    if not history[0].stamp <= stamp <= history[-1].stamp:
+        return None
+    for index in range(len(history)-1, -1, -1):
+        a = history[index]
+        if stamp == a.stamp:
+            return a
+        if a.stamp < stamp:
+            b = history[index+1]
             if max(stamp - a.stamp, b.stamp - stamp) > max_skew:
                 return None
             f = (stamp - a.stamp) / (b.stamp - a.stamp)

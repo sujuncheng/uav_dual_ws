@@ -28,7 +28,8 @@ def annotate(pixels, encoding, camera, phase, result, outlines):
             cv2.putText(canvas, value, xy, cv2.FONT_HERSHEY_SIMPLEX, scale, stroke, weight, aa)
 
     color = CYAN if result is None else AMBER
-    status = "STANDBY" if result is None else result.reason.upper()
+    fixed = phase in ("PAD_LOCKED", "ALIGN", "DESCEND", "HANDOFF", "LAND_HOME", "HOME_LOCKED")
+    status = ("FIXED PAD" if fixed else "STANDBY") if result is None else result.reason.upper()
     target = None
     for ident, quad in outlines.items():
         pts = np.rint(quad).astype(np.int32)
@@ -45,7 +46,7 @@ def annotate(pixels, encoding, camera, phase, result, outlines):
     if result is not None and result.pixel is not None:
         target = tuple(np.rint(result.pixel).astype(int))
         if result.reason == "ok":
-            color, status = GREEN, "TRACKING"
+            color, status = GREEN, "SAMPLING" if phase == "ACQUIRE" else "DETECTED"
         if np.linalg.norm(result.delta) > 10:
             cv2.arrowedLine(canvas, center, target, AMBER, 2, aa, tipLength=.14)
         line = "du %+.1f   dv %+.1f px" % result.delta

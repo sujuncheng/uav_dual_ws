@@ -65,6 +65,7 @@ class Camera:
             raise ValueError("Expected raw pinhole camera, unsupported distortion model")
         if type(width) is not int or type(height) is not int or min(width, height) <= 0:
             raise ValueError("Invalid image size")
+        self.model = model
         self.width, self.height = width, height
         self.k = np.asarray(k, dtype=np.float64).reshape((3, 3))
         self.d = np.asarray(distortion, dtype=np.float64).reshape(-1)
@@ -75,6 +76,12 @@ class Camera:
                 or not np.allclose(self.k[2], [0, 0, 1])
                 or not np.allclose([self.k[0, 1], self.k[1, 0]], 0)):
             raise ValueError("Invalid K or distortion coefficients")
+
+    def matches(self, other):
+        """Raw PnP uses K and D of the same resolution and distortion model."""
+        return (other is not None and (self.width, self.height, self.model) ==
+                (other.width, other.height, other.model) and self.d.shape == other.d.shape
+                and np.allclose(self.k, other.k) and np.allclose(self.d, other.d))
 
     @classmethod
     def from_yaml(cls, path):

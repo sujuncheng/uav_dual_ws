@@ -34,7 +34,7 @@ def verify(run):
         trace = list(csv.DictReader(file))
     field = json.loads((run/"field.json").read_text())
     packages = rospkg.RosPack()
-    cfg, routes, _ = load_plan(run/"mission.yaml", packages.get_path("precision_bringup"),
+    cfg, routes, landing = load_plan(run/"mission.yaml", packages.get_path("precision_bringup"),
                                Path(packages.get_path("uav_ctrl"))/"config/uav_ctrl.yaml")
     simulation = load_yaml(run/"simulation.yaml")
     sequence = stages(routes["uav1"])
@@ -129,18 +129,33 @@ def verify(run):
         enable = [e for e in records("vision") if e["value"]]
         require(len(enable) == 1 and enable[0]["t"] >= start["ACQUIRE"] and not records("vision")[-1]["value"],
                 name+" visual gate")
-        images, vel = records("image"), records("velocity")
-        require(len(images) >= 8 and images[0]["t"] >= start["ACQUIRE"] and vel and
-                vel[0]["t"] >= start["VISUAL_LAND"] and any(m["xyz"][2] < -.03 for m in vel) and
-                phases("HANDOFF") and phases("HOME_LOCKED"), name+" missing camera-guided descent")
+        images, vel, pads = records("image"), records("velocity"), records("pad")
+        off = [e for e in records("vision") if not e["value"] and e["t"] >= enable[0]["t"]]
+        require(len(pads) == len(off) == len(phases("PAD_LOCKED")) == 1 and vel and
+                pads[0]["source"] == "/"+name+"/pilot" and pads[0]["frame"] == "map" and
+                start["ACQUIRE"] <= pads[0]["t"] <= start["VISUAL_LAND"] and
+                off[0]["t"] <= start["VISUAL_LAND"] <= vel[0]["t"],
+                name+" expected one fixed map target and detector off before motion")
+        stamps = {e["stamp"] for e in images if e["stamp"] <= pads[0]["stamp"]}
+        require(len(stamps) >= landing["min_frames"] and
+                (max(stamps)-min(stamps))*1e-9 >= landing["min_sample_span_s"] and
+                images[0]["t"] >= start["ACQUIRE"] and
+                max(e["stamp"] for e in images)*1e-9 <= vel[0]["t"] and
+                any(m["xyz"][2] < -.03 for m in vel) and
+                phases("ALIGN") and phases("DESCEND") and phases("HANDOFF") and phases("HOME_LOCKED"),
+                name+" missing hover samples or navigation-only descent")
+        lock_error = distance(pads[0]["xyz"], simulation[name]["pad_xy_m"])
+        require(lock_error < .08, name+" wrong locked XY in the local frame")
+        require(all(math.hypot(*m["xyz"][:2]) <= landing["max_xy_mps"]+1e-6 and
+                    -landing["descent_mps"]-1e-6 <= m["xyz"][2] <= 0. for m in vel),
+                name+" approach exceeded the configured speed limits")
         detector = Detector(Board(**route.vehicle["board"]))
         calibration = Camera.from_yaml(route.vehicle["camera"]["calibration_file"])
-        for stage in ("acquired", "low"):
-            raw = cv2.imread(str(run/(name+"_"+stage+"_raw.png")), cv2.IMREAD_GRAYSCALE)
-            debug = cv2.imread(str(run/(name+"_"+stage+"_debug.png")))
-            require(raw is not None and debug is not None and raw.shape == debug.shape[:2] and
-                    detector.detect(raw, calibration, allow_satellite=True).camera_m is not None,
-                    name+" invalid captured "+stage+" images")
+        raw = cv2.imread(str(run/(name+"_acquired_raw.png")), cv2.IMREAD_GRAYSCALE)
+        debug = cv2.imread(str(run/(name+"_acquired_debug.png")))
+        require(raw is not None and debug is not None and raw.shape == debug.shape[:2] and
+                detector.detect(raw, calibration).camera_m is not None,
+                name+" invalid captured acquisition images")
         final_xy = tuple(float(trace[-1][k+str(i)]) for k in "xy")
         home_error = distance(final_xy, route.field(simulation[name]["pad_xy_m"]))
         require(home_error < .08 and float(trace[-1]["z"+str(i)]) < .09 and records("ground")[-1]["value"] == 1,
@@ -152,7 +167,9 @@ def verify(run):
                                          arm_request_s=[arm_out, arm_back],
                                          armed_feedback_s=[flights[1][0], flights[3][0]],
                                          liftoff_s=lifts, delivery_error_m=delivery_error, home_error_m=home_error,
-                                         camera_frames=len(images), final_disarmed=True)
+                                         camera_frames=len(images), fixed_pad_map=pads[0]["xyz"],
+                                         lock_xy_error_m=lock_error, vision_off_s=off[0]["t"],
+                                         final_disarmed=True)
     a, b = results["vehicles"].values()
     for key in ("arm_request_s", "armed_feedback_s", "liftoff_s"):
         results[key[:-2]+"_skew_s"] = [abs(x-y) for x, y in zip(a[key], b[key])]

@@ -73,8 +73,8 @@ def route_paint(name, route):
     return model
 
 
-def validate_mount(models, name, camera, handoff):
-    """Check the optical axis and the ray to the pad at handoff against the stock Iris visual."""
+def validate_mount(models, name, camera, height):
+    """Check the optical axis and the ray to the pad at acquisition against the stock Iris visual."""
     # The binary STL is in metres, unscaled and coincident with base_link in the PX4 SDF.
     mesh = models / "iris/meshes/iris.stl"
     triangles = np.fromfile(mesh, dtype=[("normal", "<3f4"), ("vertices", "<9f4"),
@@ -88,7 +88,7 @@ def validate_mount(models, name, camera, handoff):
     edge1, edge2, delta = b-a, c-a, origin-a
     q = np.cross(delta, edge1)
     for xy in (origin[:2], (0., 0.)):
-        ray = np.array([*xy, -handoff])-origin
+        ray = np.array([*xy, -height])-origin
         p = np.cross(ray, edge2)
         det = (p*edge1).sum(axis=1)
         with np.errstate(invalid="ignore", divide="ignore"):
@@ -170,7 +170,7 @@ def prepare(run, models, mission, simulation, precision, controller, missing="",
     world.remove(zone)
     for index, name in enumerate(NAMES):
         route = routes[name]
-        validate_mount(models, name, route.vehicle["camera"], landing["handoff_height_m"])
+        validate_mount(models, name, route.vehicle["camera"], route.inbound[-1][2] - landing["pad_z_m"])
         board = route.vehicle["board"]
         if any(not math.isclose(board[k], v) for k, v in
                (("outer_size_m", .70), ("marker_size_m", .07), ("pitch_m", .20))):

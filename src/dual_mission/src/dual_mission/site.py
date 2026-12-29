@@ -68,6 +68,11 @@ def check_controller(params):
             raise ValueError("Controller fence must include the local origin")
 
 
+def vehicle_directory(folder, team, name):
+    ref = Path(team[name].get("base_vehicle", name+"/lio")).expanduser()
+    return (folder/ref).resolve()
+
+
 @dataclass(frozen=True)
 class Site:
     folder: Path
@@ -77,6 +82,14 @@ class Site:
     controls: dict
     landing: dict
     digest: str
+
+    def base_vehicle(self, name):
+        return vehicle_directory(self.folder, self.team, name)
+
+    def fingerprint(self, name):
+        # Shared mission ID plus local hardware identity, never compared to the peer's camera.
+        cam = self.routes[name].vehicle["camera"]
+        return self.digest+"_"+cam["digest"]
 
     def master(self, name):
         return "http://%s:11311" % self.team[name]["ip"]
@@ -92,7 +105,10 @@ class Site:
         return run+"_"+self.digest
 
 
-def load_site(path):
+def load_site(path, local_name=None):
+    """Validate both routes, and only the local camera when deployed on one aircraft."""
+    if local_name is not None and local_name not in NAMES:
+        raise ValueError("Unknown vehicle " + str(local_name))
     folder = Path(path).expanduser().resolve()
     team = load_yaml(folder/"team.yaml")
     check_team(team)
@@ -101,15 +117,16 @@ def load_site(path):
     routes, controls = {}, {}
     for name in NAMES:
         unit = folder/name
-        vehicle = load_vehicle(unit/"vehicle.yaml", "physical")
-        cam, servo = vehicle["camera"], vehicle["servo"]
-        calibration = Path(cam["calibration_file"])
-        if calibration.parent != unit.resolve():
-            raise ValueError("Keep each camera calibration in its own vehicle directory")
-        devices = (cam["device"], servo["port"], team[name]["fcu_url"].rsplit(":", 1)[0])
+        profile = vehicle_directory(folder, team, name)
+        peer = local_name is not None and local_name != name
+        vehicle = load_vehicle(unit/"vehicle.yaml", "physical", base_vehicle=profile, peer=peer)
+        devices = [vehicle["servo"]["port"], team[name]["fcu_url"].rsplit(":", 1)[0]]
+        if not peer:
+            device = vehicle["camera"]["device"]
+            devices.append("/dev/video%d" % device if type(device) is int else device)
         if any(not d.startswith("/dev/") for d in devices) or len(set(devices)) != len(devices):
             raise ValueError("Expected separate camera, servo and FCU devices on "+name)
-        files.extend((unit/"vehicle.yaml", calibration, unit/"control.yaml"))
+        files.extend((unit/"vehicle.yaml", unit/"control.yaml"))
         controls[name] = load_yaml(unit/"control.yaml")
         check_controller(controls[name])
         fence = controls[name]["geofence"]
@@ -120,7 +137,7 @@ def load_site(path):
             raise ValueError("This mission requires flat, same-level landing areas")
         check_approach(routes[name], landing, fence)
     check_separation(routes, landing["max_radius_m"], cfg["min_separation_m"])
-    # Compare the actual route, calibrations and limits, independent of absolute installation paths.
+    # Hardware files live on different computers. Both check the same route, board, servo and limits.
     h = hashlib.sha256()
     for file in files:
         h.update(file.relative_to(folder).as_posix().encode()+b"\x00")

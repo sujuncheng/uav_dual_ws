@@ -15,10 +15,10 @@ MODELS = PX4/"Tools/simulation/gazebo-classic/sitl_gazebo-classic/models"
 class TestField(unittest.TestCase):
     def test_iris_line_of_sight(self):
         for offset in ([.108, .0, -.01], [.108, .006, -.012], [.0, .0, -.08]):
-            validate_mount(MODELS, "uav1", {"position_flu_m": offset}, .4)
+            validate_mount(MODELS, "uav1", {"position_flu_m": offset}, 1.3)
         # This mount gave a black frame in Gazebo even though the theoretical FOV was adequate.
         with self.assertRaisesRegex(ValueError, "uav2.*Iris"):
-            validate_mount(MODELS, "uav2", {"position_flu_m": [.088, .006, -.012]}, .4)
+            validate_mount(MODELS, "uav2", {"position_flu_m": [.088, .006, -.012]}, 1.3)
 
     def test_two_airframes_and_only_expected_boards(self):
         with tempfile.TemporaryDirectory() as tmp:

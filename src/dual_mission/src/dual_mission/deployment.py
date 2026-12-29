@@ -33,7 +33,7 @@ def base_workspace():
 def make_lio_profile(site, name, base, out):
     """Stage a per-run copy without editing the original calibration."""
     unit = site.team[name]
-    profile = (site.folder/Path(unit.get("base_vehicle", name+"/lio")).expanduser()).resolve()
+    profile = site.base_vehicle(name)
     out.mkdir()
     for file in ("vehicle.yaml", "lidar.json", "mapping.yaml", "mavros.yaml"):
         if not (profile/file).is_file():
@@ -85,7 +85,7 @@ class Deployment:
         self.master = self.controller = self.platform_lock = None
         self.return_request = threading.Event()
         self.owner = "/"+name+"/pilot"
-        self.cli = ["bash", "start_physical.sh", "--expected-profile", site.digest]
+        self.cli = ["bash", "start_physical.sh", "--expected-profile", site.fingerprint(name)]
         print("[deploy]", name, self.log)
 
     def launch(self, key, args, visible=False):
@@ -160,7 +160,7 @@ class Deployment:
         return all(pubs.get(t) for t in topics)
 
     def start_controller(self, returning=False):
-        if load_site(self.site.folder).digest != self.site.digest:
+        if load_site(self.site.folder, self.name).fingerprint(self.name) != self.site.fingerprint(self.name):
             raise RuntimeError("实机参数在运行中发生变化")
         ensure_unused(self.master, "/uav_ctrl_node")
         check_fcu(self.master, self.site, self.name)
@@ -181,7 +181,8 @@ class Deployment:
     def start_platform(self):
         profile = make_lio_profile(self.site, self.name, self.base, self.log/"lio")
         self.run_check("drivers", ["rosrun", "precision_bringup", "peripherals.py", "--physical",
-                                   "--check-only", self.site.folder/self.name/"vehicle.yaml",
+                                   "--check-only", "--base-vehicle", self.site.base_vehicle(self.name),
+                                   self.site.folder/self.name/"vehicle.yaml",
                                    self.site.folder/"precision.yaml"], 15)
         communication = communication_args(profile, self.unit)
         self.start_master()
@@ -190,8 +191,9 @@ class Deployment:
             "/mavros/state", "/mavros/extended_state", "/Odometry", "/mavros/odometry/out"), self.timeout)
         self.start_controller()
         self.launch("peripherals", self.cli+["--peripherals", self.name, self.site.folder])
+        camera = self.site.routes[self.name].vehicle["camera"]
         self.wait("相机、视觉与舵机串口桥", lambda: self.published(
-            "/usb_cam/image_raw", "/usb_cam/camera_info", "/precision/camera_ready",
+            camera["image_topic"], camera["info_topic"], "/precision/camera_ready",
             "/precision/target", "/uav_servo/ack"), 45)
         check_idle(timeout=20.)
         if check_platform(self.site, self.name) != self.controller:

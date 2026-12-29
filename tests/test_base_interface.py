@@ -1,13 +1,20 @@
 """Dry-run the actual ROS launch parser, without starting drivers or contacting the vehicles."""
+import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock, patch
 
+import cv2
+import numpy as np
 import yaml
+
+from precision_mission.geometry import Pose
+from projection_fixture import Projector
 
 from bench_profile import make_profile, read, save
 from dual_mission.deployment import communication_args
@@ -30,6 +37,43 @@ class TestBaseLaunch(unittest.TestCase):
             command = communication_args(self.folder, unit)
             self.assertIn("enable_bridge:=false", command)
             self.assertIn("tgt_system:="+str(system), command)
+
+    def test_peripherals_launch_consumes_the_selected_base_profile(self):
+        folder = self.folder/"field"
+        make_profile(folder)
+        for name in ("uav1", "uav2"):
+            site = load_site(folder, name)
+            unit = folder/name/"vehicle.yaml"
+            args = ["roslaunch", "--dump-params", "precision_bringup", "peripherals.launch",
+                    "vehicle_file:="+str(unit), "base_vehicle:="+str(site.base_vehicle(name)),
+                    "port:=/dev/testServo", "baud:=57600"]
+            params = yaml.safe_load(subprocess.check_output(args, text=True, timeout=12))
+            camera = site.routes[name].vehicle["camera"]
+            self.assertEqual(params["/precision_vision/base_vehicle"], camera["base_vehicle"])
+            self.assertEqual(params["/precision_vision/vehicle_file"], str(unit))
+            self.assertIs(params["/precision_vision/standalone"], False)
+            running = {k[len("/uav_cam_node/"):]: v for k, v in params.items()
+                       if k.startswith("/uav_cam_node/")}
+            self.assertEqual(running, camera["settings"])
+            self.assertEqual(running["calibration_file"], "auto")
+            self.assertEqual(running["device_id"], 0 if name == "uav1" else "/dev/testCam")
+
+    def test_check_offline_image_against_base_calibration(self):
+        root = Path(__file__).resolve().parents[1]/"src/precision_vision"
+        folder = self.folder/"field"
+        make_profile(folder)
+        site = load_site(folder, "uav2")
+        unit = site.routes["uav2"].vehicle
+        unit["simulation"] = dict(pad_xy_m=[-.14, -.06], pad_yaw_deg=12.)
+        projector = Projector(unit, {"landing": site.landing}, root/"data/aruco.png")
+        pose = Pose(1., np.array([0., 0., 1.3]), np.array([0., 0., 0., 1.]))
+        image = folder/"sample.png"
+        self.assertTrue(cv2.imwrite(str(image), projector.render(pose)))
+        args = [sys.executable, root/"scripts/detect_image.py", image, "--vehicle", folder/"uav2/vehicle.yaml",
+                "--base-vehicle", site.base_vehicle("uav2")]
+        result = json.loads(subprocess.check_output(args, text=True, timeout=10))
+        self.assertEqual(result["reason"], "ok")
+        np.testing.assert_allclose(result["camera_m"], [.045, .20, 1.29], atol=.015)
 
     def test_reject_mismatched_launch_before_connecting(self):
         unit = {"target_system_id": 2, "fcu_url": "/dev/testFCU:921600"}

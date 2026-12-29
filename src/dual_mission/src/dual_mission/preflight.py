@@ -36,20 +36,21 @@ def check_platform(site, name, peripherals=True, owner=None):
                     "mavros/local_position/velocity_local"),
     }
     if peripherals:
-        sources.update({
-            "/precision_vision": ("precision/target", "precision/camera_ready"),
-            "/uav_cam_node": ("usb_cam/image_raw", "usb_cam/camera_info"),
-            "/uav_servo_serial": ("uav_servo/ack",),
-        })
-        verify_graph("physical", site.master(name), False, params, pubs, owner, True)
-        if subs.get("/uav_servo/command") != ["/uav_servo_serial"]:
-            raise RuntimeError("Expected only the local serial servo bridge")
         vehicle = site.routes[name].vehicle
         cam, servo = vehicle["camera"], vehicle["servo"]
+        topics = (cam["image_topic"], cam["info_topic"])
+        sources.update({
+            "/precision_vision": ("precision/target", "precision/camera_ready"),
+            "/uav_cam_node": tuple(t.lstrip("/") for t in topics),
+            "/uav_servo_serial": ("uav_servo/ack",),
+        })
+        verify_graph("physical", site.master(name), False, params, pubs, owner, True, topics)
+        if subs.get("/uav_servo/command") != ["/uav_servo_serial"]:
+            raise RuntimeError("Expected only the local serial servo bridge")
         if (Path(master.getParam("/precision_vision/vehicle_file")).resolve() != site.folder/name/"vehicle.yaml"
-                or Path(master.getParam("/uav_cam_node/calibration_file")).resolve() != Path(cam["calibration_file"])
-                or master.getParam("/uav_cam_node/device_id") != cam["device"]
-                or master.getParam("/uav_cam_node/frame_id") != cam["frame_id"]
+                or master.getParam("/precision_vision/base_vehicle") != cam["base_vehicle"]
+                or master.getParam("/precision_vision/camera_digest") != cam["digest"]
+                or master.getParam("/uav_cam_node") != cam["settings"]
                 or master.getParam("/uav_servo_serial/port") != servo["port"]
                 or master.getParam("/uav_servo_serial/baud") != servo["baud"]):
             raise RuntimeError("Camera or servo profile mismatch on "+name)

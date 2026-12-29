@@ -28,9 +28,10 @@ def main():
             or Path("/proc/self/uid_map").read_text().split()[2:] != ["1"] or not folder.is_dir()):
         raise SystemExit("Requires isolated test environment")
     run = Path("/proc/1/fd/7")
-    if sys.argv[1:] == ["--physical", "--check-only", str(folder/name/"vehicle.yaml"), str(folder/"precision.yaml")]:
+    args = ["--base-vehicle", str(folder/name/"lio"), str(folder/name/"vehicle.yaml"), str(folder/"precision.yaml")]
+    if sys.argv[1:] == ["--physical", "--check-only", *args]:
         return
-    if sys.argv[1:] != ["--physical", str(folder/name/"vehicle.yaml"), str(folder/"precision.yaml")]:
+    if sys.argv[1:] != ["--physical", *args]:
         raise SystemExit("Invalid peripheral profile")
     children = []
     try:

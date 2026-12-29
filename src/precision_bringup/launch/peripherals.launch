@@ -1,21 +1,11 @@
 <launch>
   <!-- Called by peripherals.py only after checking the physical profile and master. -->
   <arg name="vehicle_file"/>
-  <arg name="device"/>
-  <arg name="frame_id"/>
-  <arg name="calibration_file"/>
-  <arg name="width"/>
-  <arg name="height"/>
-  <arg name="fps"/>
+  <arg name="base_vehicle"/>
   <arg name="port"/>
   <arg name="baud"/>
   <include file="$(find uav_cam)/launch/camera.launch">
-    <arg name="device_id" value="$(arg device)"/>
-    <arg name="frame_id" value="$(arg frame_id)"/>
-    <arg name="calibration_file" value="$(arg calibration_file)"/>
-    <arg name="width" value="$(arg width)"/>
-    <arg name="height" value="$(arg height)"/>
-    <arg name="fps" value="$(arg fps)"/>
+    <arg name="vehicle" value="$(arg base_vehicle)"/>
   </include>
   <include file="$(find uav_servo)/launch/servo.launch">
     <arg name="port" value="$(arg port)"/>
@@ -23,6 +13,7 @@
   </include>
   <include file="$(find precision_vision)/launch/vision.launch">
     <arg name="vehicle_file" value="$(arg vehicle_file)"/>
+    <arg name="base_vehicle" value="$(arg base_vehicle)"/>
     <arg name="standalone" value="false"/>
   </include>
 </launch>

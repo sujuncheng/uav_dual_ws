@@ -4,17 +4,20 @@ drop:
 
 landing:
   pad_z_m: 0.0                # 着陆板平面在 map 下的高度
-  handoff_height_m: 0.40      # 视觉测得飞控高于板面多少米时允许移交降落
+  handoff_height_m: 0.40      # 飞控 map 高度减 pad_z_m，接近此值后检查降落移交
   max_radius_m: 0.70          # 最后航点附近允许校位的半径
   max_plane_error_m: 0.22     # 视觉反算板面与配置高度的最大差
-  max_age_s: 0.23
-  acquire_timeout_s: 12
-  loss_timeout_s: 2.0
-  tracking_timeout_s: 45
-  min_frames: 4
+  max_age_s: 0.23             # 仅采样期限制图像年龄
+  acquire_timeout_s: 12       # 最多悬停采样的时间
+  min_frames: 8               # 时间戳不同的内点，无需连续识别
+  sample_window_s: 3.0        # 参与估计的图像时间窗口
+  min_sample_span_s: 0.35     # 首尾内点的最短间隔
+  max_pose_skew_s: 0.055      # 图像与前后飞控位姿各自的最大时间差
+  max_scatter_m: 0.045        # 板心到三维中位数的最大内点距离
+  tracking_timeout_s: 45      # 锁点后按飞控位置校位及下降的时间上限
   kp_xy: 1.45
   ki_xy: 0.32                # 只在近中心累计，补偿持续小偏差
-  damping_xy: 0.32           # 视觉相对速度阻尼
+  damping_xy: 0.32           # 飞控水平位移差分阻尼
   max_xy_mps: 0.22
   descent_mps: 0.15
   align_m: 0.040

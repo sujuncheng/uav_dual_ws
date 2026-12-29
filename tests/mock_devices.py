@@ -2,6 +2,7 @@
 import math
 import os
 from pathlib import Path
+import runpy
 import socket
 import sys
 import time
@@ -12,9 +13,11 @@ from mavros_msgs.srv import CommandTOL, CommandTOLResponse
 from nav_msgs.msg import Odometry
 import rospy
 from sensor_msgs.msg import CameraInfo, Image
-from std_msgs.msg import Bool, Int32, Int32MultiArray, String
+from std_msgs.msg import Int32, Int32MultiArray, String
 
-from precision_vision.msg import LandingTarget
+from dual_mission.site import load_site
+from precision_mission.geometry import Pose
+from uav_cam.configuration import read_intrinsics
 
 ROOT = Path("/tmp/dual_bench")
 
@@ -56,6 +59,7 @@ def fcu(name):
             (ROOT/name/"replace").touch()
 
     def land(_request):
+        print("land request", p.x, p.y, p.z, flush=True)
         state.mode = "AUTO.LAND"
         return CommandTOLResponse(success=True, result=0)
 
@@ -90,38 +94,50 @@ def fcu(name):
 
 
 def camera(name):
-    rospy.set_param("~device_id", "/dev/testCam")
-    rospy.set_param("~frame_id", "camera_optical_frame")
-    rospy.set_param("~calibration_file", str(ROOT/name/"camera.yaml"))
-    raw = publisher("usb_cam/image_raw", Image)
-    info = publisher("usb_cam/camera_info", CameraInfo)
+    """Publish actual raw/CameraInfo pairs on non-default topics in the sealed bench."""
+    from projection_fixture import Projector
+    site = load_site(ROOT, name)
+    vehicle = site.routes[name].vehicle
+    cam = vehicle["camera"]
+    for key, value in cam["settings"].items():
+        rospy.set_param("~"+key, value)
+    raw = rospy.Publisher(cam["image_topic"], Image, queue_size=1)
+    info = rospy.Publisher(cam["info_topic"], CameraInfo, queue_size=1)
+    ci = CameraInfo(**read_intrinsics(cam["calibration_file"]))
+    ci.header.frame_id = cam["frame_id"]
+    vehicle["simulation"] = dict(pad_xy_m=[.14 if name == "uav1" else -.14, -.06], pad_yaw_deg=12.)
+    camera = Projector(vehicle, {"landing": site.landing}, "src/precision_vision/data/aruco.png")
+    count, sampling = 0, False
+
+    def phase(msg):
+        nonlocal sampling
+        sampling = msg.data == "ACQUIRE"
+
+    def send(pose):
+        nonlocal count
+        count += 1
+        if count % 2:
+            return
+        # Every other image is blank even during acquisition. All post-lock
+        # frames are blank. The camera clock sits between adjacent 40 Hz poses.
+        data = camera.render(Pose.from_msg(pose)) if sampling and count % 4 == 0 else camera.blank
+        ci.header.stamp = pose.header.stamp + rospy.Duration.from_sec(.010)
+        info.publish(ci)
+        raw.publish(Image(header=ci.header, width=ci.width, height=ci.height,
+                          encoding="mono8", step=ci.width, data=data.tobytes()))
+
+    rospy.Subscriber("/precision/phase", String, phase)
+    rospy.Subscriber("/mavros/local_position/pose", PoseStamped, send, queue_size=2)
     rospy.spin()
-    raw.unregister()
-    info.unregister()
 
 
 def vision(name):
+    # Exercise the production detector, configuration and time synchronizer.
     rospy.set_param("~vehicle_file", str(ROOT/name/"vehicle.yaml"))
-    ready = publisher("precision/camera_ready", Bool)
-    target = publisher("precision/target", LandingTarget)
-    enabled = False
-
-    def enable(msg):
-        nonlocal enabled
-        enabled = msg.data
-
-    def send(pose):
-        ready.publish(True)
-        if enabled:
-            msg = LandingTarget(detected=True, metric_valid=True, ids=[2], reason="ok")
-            msg.header.stamp, msg.header.frame_id = pose.header.stamp, "camera_optical_frame"
-            p = pose.pose.position
-            msg.center_camera.x, msg.center_camera.y, msg.center_camera.z = p.y, p.x, p.z-.01
-            target.publish(msg)
-
-    rospy.Subscriber("/precision/enable_vision", Bool, enable)
-    rospy.Subscriber("/mavros/local_position/pose", PoseStamped, send)
-    rospy.spin()
+    rospy.set_param("~base_vehicle", str(ROOT/name/"lio"))
+    module = runpy.run_path("src/precision_vision/scripts/vision_node.py")
+    module["cv2"].setNumThreads(1)
+    module["Vision"]().run()
 
 
 def servo(name):

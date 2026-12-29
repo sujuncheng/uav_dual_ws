@@ -44,6 +44,15 @@ def identify(addresses, local, requested=None):
     return found[0]
 
 
+def validation_vehicle(folder):
+    """Pick the on-board camera offline. With neither IP present validate both profiles."""
+    addresses = team_addresses(load_yaml(folder/"team.yaml"))
+    local = local_addresses()
+    if any(ip in local for ip in addresses.values()):
+        return identify(addresses, local)
+    return None
+
+
 def configure(folder, requested=None, pilot=False, pair=False):
     if os.environ.get("DUAL_SITL_RUN") or os.environ.get("DUAL_SIM_FAULT"):
         raise RuntimeError("禁止从仿真会话进入实机入口")

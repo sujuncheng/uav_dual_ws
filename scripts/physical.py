@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 # rospy caches the namespace at import time. Only import ROS modules after configure().
-from dual_mission.bootstrap import NAMES, configure
+from dual_mission.bootstrap import NAMES, configure, validation_vehicle
 
 
 def parse():
@@ -26,11 +26,14 @@ def parse():
     parser.add_argument("folder", nargs="?", default=Path("vehicles/field"), type=Path,
                         help="场地目录，默认 vehicles/field")
     parser.add_argument("run", nargs="?", help="仅 --pilot 和 --leader 需要的相同批次名")
+    parser.add_argument("--local", choices=NAMES, help="仅供 --validate，离线只核查指定机号的相机档案")
     parser.add_argument("--session-file", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--expected-profile", help=argparse.SUPPRESS)
     args = parser.parse_args()
     if (args.pilot is not None or args.mode == "leader") != (args.run is not None):
         parser.error("Only --pilot UAV and --leader require a run ID")
+    if args.local and args.mode != "validate":
+        parser.error("--local is only for offline --validate")
     if args.session_file and not args.check_pair:
         parser.error("Unexpected session file")
     if args.mode is None and not (args.controller or args.peripherals or args.check or args.check_pair or args.pilot):
@@ -65,9 +68,16 @@ def main():
         create_site(args.folder)
         print("已生成未验收的实机配置，请补齐两机参数、底座档案和相机标定。", args.folder)
         return 0
-    site = load_site(args.folder)
+    if args.mode == "validate":
+        name = args.local or validation_vehicle(args.folder)
+    site = load_site(args.folder, name)
+    for aircraft, route in site.routes.items():
+        camera = route.vehicle.get("camera")
+        if camera:
+            print("[camera] %s %s  %s + %s  id=%s" % (aircraft, camera["calibration_file"],
+                  camera["image_topic"], camera["info_topic"], camera["digest"]))
     print("[physical] profile=%s verified=%s" % (site.digest, site.team["physical_verified"]))
-    if args.expected_profile and args.expected_profile != site.digest:
+    if args.expected_profile and (name is None or args.expected_profile != site.fingerprint(name)):
         raise RuntimeError("启动期间配置发生变化，请重新检查两机参数")
     if args.mode == "validate":
         print("离线任务配置检查通过。未连接 ROS，未核实设备或授权飞行。")
@@ -99,6 +109,7 @@ def component(args, site, name):
         check_idle(controller_only=True)
         rospy.signal_shutdown("Peripheral ground checks complete")
         os.execvp("rosrun", ["rosrun", "precision_bringup", "peripherals.py", "--physical",
+                             "--base-vehicle", str(site.base_vehicle(name)),
                              str(site.folder/name/"vehicle.yaml"), str(site.folder/"precision.yaml")])
     if args.check:
         rospy.init_node("dual_readonly_check", anonymous=True)

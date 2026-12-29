@@ -7,13 +7,7 @@ board:
   outer_size_m: null
   min_side_px: 13
   max_reprojection_px: 3.0
-camera:
-  frame_id: camera_optical_frame
-  position_flu_m: null        # [x, y, z]，飞控原点到镜头光心，米
-  correction_rpy_deg: null    # [roll, pitch, yaw]，度，正下视且图上朝前时全 0
-  calibration_file: camera.yaml
-  fps: 30
-  device: /dev/video0
+# 相机设备、内参和安装外参统一引用 team.yaml 中本机 base_vehicle 的 camera/。
 servo:
   position_flu_m: null        # [x, y, z]，飞控原点到投放口，米
   channel: null               # 实测通道，0 起算

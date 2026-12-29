@@ -16,7 +16,7 @@ bash start_physical.sh
 ```bash
 # 缺少运行依赖时安装
 sudo apt install iproute2 util-linux ros-noetic-rosserial-python
-(cd ~/uav_base_ws && bash build.sh full)
+(cd ~/uav_base_ws && bash build.sh full)  # 需要包含 uav_cam.configuration 和机体相机档案的版本
 (cd ~/uav_dual_ws && bash build.sh -j4)
 ```
 
@@ -37,12 +37,12 @@ bash start_physical.sh --init
 physical_verified: false
 uav1:
   ip: 192.168.50.11
-  base_vehicle: uav1/lio
+  base_vehicle: ~/uav_base_ws/config/vehicles/uav1
   fcu_url: /dev/ttyACM0:921600
   target_system_id: 1
 uav2:
   ip: 192.168.50.12
-  base_vehicle: uav2/lio
+  base_vehicle: ~/uav_base_ws/config/vehicles/uav2
   fcu_url: /dev/ttyACM0:921600
   target_system_id: 2
 ```
@@ -51,28 +51,63 @@ uav2:
 
 ### 每架机的底座档案
 
-已有标定档案时，将 `base_vehicle` 指向对应目录即可。支持相对场地目录的路径、绝对路径和 `~/uav_base_ws/config/vehicles/机号`。未填写该字段的旧档案默认查找 `uav1/lio`、`uav2/lio`。每台电脑只读取自己对应的雷达档案。
+已有标定档案时，将 `base_vehicle` 指向对应目录即可。支持相对场地目录的路径、绝对路径和 `~/uav_base_ws/config/vehicles/机号`。未填写该字段的旧档案默认查找 `uav1/lio`、`uav2/lio`。运行时每台电脑只需本机的底座档案，雷达和下视相机共用一个目录。目录名与机号没有强制对应关系。例如实际档案名为 `uav_l`，就将对应机号的 `base_vehicle` 指向 `~/uav_base_ws/config/vehicles/uav_l`。
 
 新建档案时可用底座工具。以下为两台 Mid360s 的示例，按实物选择 `mid360`、`mid360s` 或 `mid360l`。已有测量文件时跳过建档。
 
 ```bash
-cd ~/uav_dual_ws
-python3 ~/uav_base_ws/scripts/vehicle.py init vehicles/field/uav1/lio --model mid360s
-python3 ~/uav_base_ws/scripts/vehicle.py init vehicles/field/uav2/lio --model mid360s
+cd ~/uav_base_ws
+# 1 号机示例。2 号机将路径中的 uav1 换为本机档案名
+python3 scripts/vehicle.py init config/vehicles/uav1 --model mid360s
 ```
 
 建档后还需完成标定。应核对 `vehicle.yaml` 的雷达型号、`lidar.json` 的雷达和主机 IP、`mapping.yaml` 的外参和时间偏移，以及 `mavros.yaml`。启动程序复制这四个文件至本轮日志下的 `lio/`，将 `team.yaml` 中的飞控串口和目标系统 ID 应用到运行副本，并调用底座校验。原标定文件保持不变。为兼容两机不同的系统 ID，启动器直接向底座 `bridge_mavros.launch` 传入 `tgt_system`。打开设备前用 `roslaunch --dump-params` 检查生效值，启动后再次核对 MAVROS 实际参数和设备数据。控制器使用下表中的独立配置。
 
+### 相机配置和旧场地迁移
+
+先在各自的 `uav_base_ws` 中核对本机设备。以 1 号机为例，使用已建的机体目录。标定前关闭已有的相机节点。
+
+```bash
+cd ~/uav_base_ws
+# 只有旧机体尚无 camera/ 时才执行下面这行
+python3 scripts/vehicle.py init-camera config/vehicles/uav1
+# 先按实物填写 camera/camera.yaml，缺少对应内参时再标定
+bash start_camera.sh --vehicle config/vehicles/uav1 --calibrate
+```
+
+| 机体目录下的文件 | 实机需要的内容 |
+|---|---|
+| `camera/camera.yaml` | 设备索引或稳定的 `/dev/...` 路径、分辨率、采集与发布频率、曝光、原图和内参话题、光学帧名。与舵机、飞控分开使用设备 |
+| `camera/intrinsics.yaml` | 与实际采集模式一致的标定结果。识别节点用原图、K 和 D，并逐帧检查分辨率、畸变模型及系数。支持 `plumb_bob` 与 `rational_polynomial` |
+| `camera/extrinsics.yaml` | 实测 `mount_xyz_q: [x, y, z, qx, qy, qz, qw]`，单位为米，单位四元数表示 `camera_link` 在 `base_link` 下的姿态。两个安装帧都采用前、左、上。需单独测量安装位置和方向 |
+
+底座默认用 `calibration_file: auto` 和 `extrinsics_file: auto` 解析相邻文件，也支持按 `camera.yaml` 所在目录解析的相对路径和绝对路径。程序调用底座的 `uav_cam.configuration`，按与底座静态 TF 相同的顺序组合 `base_link ← camera_link ← 光学帧`。光学系为右、下、前。设置 `publish_tf: false` 时仍需提供实测安装外参，计算使用同一档案的固定变换。缺少内参、安装四元数无效、镜头未朝下或分辨率不匹配时，预检将拒绝启动。不要用零四元数、仿真内参或原来的角度修正值代替实测安装参数。
+
+旧场地升级前先备份。将 `physical_verified` 恢复为 `false`，将设备与匹配的标定放到本机底座档案，删除两份双机 `uavN/vehicle.yaml` 中旧的 `camera` 段。旧版 `uavN/camera.yaml` 不再读取。对照[降落参数模板](../src/precision_bringup/config/precision.yaml)更新现场 `precision.yaml`。缺失的采样窗口、跨度、位置配对容差和离群阈值会补默认值，原 `min_frames` 仍生效，旧 `loss_timeout_s` 已停用。两台机载电脑部署相同的场地文件。
+
+入口将机体目录传给 `uav_cam/camera.launch` 的 `vehicle` 参数，每台电脑只启动一个采集节点。即使打开 `publish_rectified`，识别也只使用 `image_topic` 原图与 `info_topic`。调试单机时可单独执行底座的 `start_camera.sh --vehicle ...`，正式使用双机入口前先关闭它。相机时间戳取自底座 OpenCV 读帧返回时的 ROS 时间，不能反映硬件曝光与传输延迟。现场需检查时间同步、采集缓冲和悬停时的定位波动。
+
+若已保存本机同分辨率的原始图像，可在不连接飞控的情况下离线检查识别与米制偏差。将下列路径替换成本机实际路径。
+
+```bash
+cd ~/uav_dual_ws
+source devel/setup.bash
+python3 src/precision_vision/scripts/detect_image.py /path/to/raw.png \
+  --vehicle vehicles/field/uav1/vehicle.yaml \
+  --base-vehicle ~/uav_base_ws/config/vehicles/uav1
+```
+
+输出中的 `camera_m` 是光学系板心向量。静态图片不包含飞控位姿，无法单独解算本机 `map` 落点。
+
 ### 两机共享的任务和测量文件
 
-两台电脑上应保留以下文件的相同副本。配对时会对这些文件和 `team.yaml` 计算摘要，文件内容不同会阻止任务开始。独立雷达目录的内容不计入跨机摘要。
+两台电脑上应保留以下文件的相同副本。配对时会对这些文件和 `team.yaml` 计算摘要，文件内容不同会阻止任务开始。本地底座的雷达与相机文件不计入跨机摘要。每机另外校验自己的相机配置、内参和安装外参摘要，启动或更换控制器时档案发生变化会中断流程。
 
 | 场地目录中的文件 | 配置内容 |
 |---|---|
 | `mission.yaml` | 两机各自原点、去程航点、投放口目标、最小间距、地面等待和超时。由此自动生成倒序返航。初始化示例的准备时限为 180 秒 |
-| `precision.yaml` | 视觉校位、丢码、移交高度和速度阈值。保留 `drop.enabled: true` 以使用带回执的投放机构。兼容旧档案中的单机字段，航点和投放只按双机任务执行 |
-| `uav1/vehicle.yaml`、`uav2/vehicle.yaml` | 实测码板尺寸、相机设备、光心偏移与下视安装角修正、投放口偏移、舵机端口、通道和角度。默认闭合 90°、打开 0°，核对所有通道的安全角 |
-| `uav1/camera.yaml`、`uav2/camera.yaml` | 各机实际分辨率对应的相机标定。需另行放入本机型目录。相机、飞控与舵机使用三个独立设备 |
+| `precision.yaml` | 悬停采样帧数与时间窗、飞控位姿配对容差、离群判据、校位和移交高度、速度阈值。保留 `drop.enabled: true` 以使用带回执的投放机构。兼容旧档案中的单机字段，航点和投放只按双机任务执行 |
+| `uav1/vehicle.yaml`、`uav2/vehicle.yaml` | 实测码板尺寸、投放口偏移、舵机端口、通道和角度。默认闭合 90°、打开 0°，核对所有通道的安全角 |
 | `uav1/control.yaml`、`uav2/control.yaml` | 本机控制器与围栏。启用实机模式及 `/Odometry` 和 `/mavros/odometry/out` 监测，关闭仿真自启和动态修改飞控参数 |
 
 各机以启动定位时的位置为本机 `map` 原点，初始前 X、左 Y、上 Z，位置单位为米，角度单位为度。两机初始轴向需平行同向。`origin_xy_m` 是各自原点在公共场地中的偏移，程序只做平移。投放点和起点应位于同一水平面附近，地面锁桨后需满足 `|z| ≤ 0.30 m`。去程与返程保持同一定位原点，禁止在投放点重启定位。间距检查没有考虑全部定位漂移、链路延迟及动态障碍物。
@@ -88,7 +123,7 @@ bash start_physical.sh --validate
 ```
 
 - `--network` 只需填好两机 IP。程序从已启用的网卡中查找地址，恰好匹配一台才继续。若本机同时匹配两机、均未匹配、地址重复或手工指定错误机号，程序停止。该检查不打开设备或连接 Master。
-- `--validate` 离线检查共享档案并输出摘要，不验证链路、设备和雷达实测值。
+- `--validate` 离线检查共享档案、机体相机档案并输出摘要。网卡匹配时只读取本机相机，均未匹配时检查两份。开发机也可执行 `bash start_physical.sh --validate --local uav1` 指定一份。`--local` 仅限离线检查，不能指定实机身份。此步骤不验证现场链路、设备和雷达实测值。
 - 实机入口先清除继承的 `ROS_HOSTNAME`、`ROS_IPV6` 和旧命名空间，再设置本机的 `ROS_IP` 与 `ROS_MASTER_URI`。例如 2 号机将使用 `http://192.168.50.12:11311`。两个 Master 独立，日常启动无需手工设置环境变量或预开 roscore。
 
 下面的联检会访问真实串口和相机，先拆桨、移除载荷并固定机构。串口打开可能导致设备复位或固件自行初始化。两机都保留 `physical_verified: false`，各自运行以下命令。
@@ -99,7 +134,7 @@ bash start_physical.sh --prepare
 
 程序检查底座档案和外设依赖，启动本机独立 Master 或复用与本机地址一致的空闲实机 Master，然后依次启动底座 LIO 与 MAVROS、控制器、相机、视觉和串口桥。程序检查数据新鲜度、锁桨、地面状态、围栏、定位状态和节点归属，等待对机联检。两机交换专用 `CHECK` 帧，检查来源、档案摘要、时间戳和双向回包。接收时间减发送时间的允许范围为 −50 至 200 ms。**两边均应看到“双向通信通过”**。联检不启动任务、不发布航点、不发舵机命令。通过后在确认落地锁桨的条件下关闭本次启动的进程。
 
-另行核实外参、实际图像视场、码板全程识别、舵机机械行程、固件回执和飞手接管流程。舵机 ACK 表示协议回执，无法证明机械到位或载荷脱离。按实际固件版本检查 [PX4 解锁与上锁](https://docs.px4.io/main/en/advanced_config/prearm_arm_disarm) 和 [PX4 Offboard](https://docs.px4.io/main/en/flight_modes/offboard) 中的相关行为。联检通过不会自动改变任务授权。
+另行核实外参、返航悬停高度的实际视场、码板识别和落点估计、舵机机械行程、固件回执和飞手接管流程。舵机 ACK 表示协议回执，无法证明机械到位或载荷脱离。按实际固件版本检查 [PX4 解锁与上锁](https://docs.px4.io/main/en/advanced_config/prearm_arm_disarm) 和 [PX4 Offboard](https://docs.px4.io/main/en/flight_modes/offboard) 中的相关行为。联检通过不会自动改变任务授权。
 
 ## 4. 正式运行与返航
 
@@ -109,7 +144,8 @@ bash start_physical.sh --prepare
 2. 各自启动本机 pilot，1 号机额外启动 leader。任务先在地面向舵机发送初始化闭合命令并核实回执。确认双方都显示 `MANUAL_OUT` 后，两位飞手分别完成解锁和 OFFBOARD。双机均满足地面、已解锁、OFFBOARD 和控制器 HOVER 条件才发出首个航点。
 3. 每段航点都要两机稳定到位才继续。到达各自目标点后请求降落，两机均确认落地、锁桨和投放口对位后，再按任务配置打开、等待并闭合。回执缺失时不会重发。
 4. 收到本机 pilot 的 `REPLACE_CONTROLLER` 阶段后，启动器独立核对地面、锁桨、控制器身份与 `LANDED` 状态，只更换本轮启动的本机控制器，保留定位、MAVROS、相机和串口。双方确认新会话并满足 `relaunch_delay_s` 后进入 `MANUAL_BACK`。
-5. 两位飞手再次确认解锁和模式。双机按原路径返回，各自识别起点码板并视觉校位。两边确认落地锁桨及 `COMPLETE` 后，本次启动的进程按顺序退出。两次放行同步的是航点，实机不自动解锁或强制上锁。
+5. 两位飞手再次确认解锁和模式。双机按原路径返回，先在 `BACK_1` 悬停，进入 `ACQUIRE` 后按图像时间戳解算本机固定落点。每机锁点后立即关闭识别，继续保持悬停直到两机都就绪。任一机采样失败，两机均不进入下降。
+6. 按[固定码板降落流程](../README.md#固定码板降落)以飞控定位校正 XY、低速下降并移交降落。可在本机查看 `/precision/phase`、`/precision/debug_image`、`/precision/pad_map`。锁点后 `/precision/target` 停止更新是预期行为，控制器和定位仍须正常。两机确认落地锁桨及 `COMPLETE` 后，本次启动的进程按顺序退出。实机不自动解锁或强制上锁。
 
 ## 5. 通信、故障和记录
 
@@ -125,7 +161,9 @@ bash start_physical.sh --prepare
 | 提示或场景 | 处理 |
 |---|---|
 | 本机匹配数为零或二 | 用 `ip -4 addr` 对照两台机载电脑的局域网地址，排除误填雷达 IP 或双地址冲突 |
-| 缺少底座档案 | 检查本机 `base_vehicle`、四个文件、雷达型号及标定值。路径相对于场地目录 |
+| 缺少底座档案 | 检查本机 `base_vehicle`、雷达型号、四个底座文件和 `camera/`。相对路径以场地目录为准 |
+| `ACQUIRE` 超时 | 对照 `camera_ready`、`target.reason` 与任务日志。检查飞控位姿与图像时间差、板面高度、外参、内点数及悬停稳定性 |
+| 锁点后下降中止 | 检查 `localization_status`、位姿与速度时效、板心 XY 误差、围栏、协同心跳及控制器状态。若码板发生移动或定位原点改变，由飞手接管 |
 | 已有节点、仿真时钟、Master 地址不一致 | 确认现有任务状态，检查本机 11311 的使用者。不要混跑分步调试和自动入口 |
 | 等待配对或时间戳异常 | 检查两机是否都已启动同一种模式、网络双向可达、时钟同步及两侧配置摘要 |
 | 任务中断或 Ctrl+C | 飞手核实实际状态并接管。终端退出不代表已经落地。程序无法确认地面锁桨时保留仍运行的平台进程并打印 PID，核实安全后人工处理 |
@@ -145,4 +183,4 @@ bash tests/run_physical_mock.sh --auto
 bash tests/run_physical_mock.sh
 ```
 
-两项测试都使用两套隔离网卡、两套 ROS Master 和真实底座控制器。设备数据、飞手操作、视觉偏差和舵机回执由测试程序生成。自动入口测试还覆盖旧 ROS 环境污染、错误机号、未验收拒绝、无动作联检、自动换控和正常退出。测试结果不能替代真实设备验收。
+两项测试都使用两套隔离网卡、两套 ROS Master 和真实底座控制器。模拟相机按各自底座档案发布原图与内参，生产视觉节点处理交替出现的空帧与码板帧，锁点后仅发布空帧。飞控、定位、飞手操作和舵机回执由测试程序模拟。自动入口测试还覆盖旧 ROS 环境污染、错误机号、未验收拒绝、无动作联检、自动换控和正常退出。测试结果不能替代真实设备验收。

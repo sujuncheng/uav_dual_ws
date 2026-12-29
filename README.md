@@ -1,12 +1,12 @@
 # 双机协同往返与 ArUco 精准降落
 
-两架 PX4 飞机各有一条航线。先到的飞机在自己的点上等，等同一序号的两机都稳定到位，协调节点才允许继续。两机在各自目标点降落、锁桨、投放，等待约定时间后再次解锁，按各自航点倒序飞回。两机都看清各自起点的着陆板后，分别做视觉校位和降落。
+两架 PX4 飞机各有一条航线。先到的飞机在自己的点上等，等同一序号的两机都稳定到位，协调节点才允许继续。两机在各自目标点降落、锁桨、投放，等待约定时间后再次解锁，按各自航点倒序飞回。返航到起点上空后，两机悬停识别各自的固定 ArUco 板，用多帧图像和同时刻的飞控位姿算出落点。两机都锁定后，按本机定位校正 XY 并缓慢下降。
 
 **仿真**使用 ROS Noetic、PX4 SITL 和 Gazebo Classic。两架机都使用下视相机和原图中的嵌套 ArUco 板。舵机由 ROS 节点模拟命令与回执，没有接入硬件，也没有模拟载荷脱离后的动力学。双机工作空间内含视觉、码板、校位降落与外设启动代码，唯一需要叠加的项目工作空间是 `uav_base_ws`。
 
 **实机适配**在两台机载电脑上都运行 `bash start_physical.sh`，程序按 `vehicles/field/team.yaml` 中的 IP 识别机号、配置 ROS 网络、启动本机设备并配对。每台电脑有独立的 ROS Master，仅同步任务阶段与进度。两个航段都需要飞手手动解锁、切入 OFFBOARD。默认关闭任务授权，详见[双机实机部署与验收](docs/deployment.md)。已通过隔离双机接口测试，尚未进行实机飞行。
 
-[查看整轮轨迹回放](docs/results/flight.html) · [查看任务参数](src/dual_mission/config/mission.yaml) · [查看验收记录和故障测试](docs/validation.md)
+[固定落点仿真与故障测试](docs/validation.md#固定落点回归) · [航线配置](src/dual_mission/config/mission.yaml) · [降落配置](src/precision_bringup/config/precision.yaml)
 
 ## 工作空间边界
 
@@ -109,16 +109,26 @@ bash start_sim.sh --mission config/local/mission.yaml --simulation config/local/
 | `/dual/step` | [Step](src/dual_mission/msg/Step.msg) 含任务 ID、步骤、阶段、共同执行时刻和中止原因 |
 | `/<机名>/progress` | [Progress](src/dual_mission/msg/Progress.msg) 含状态、当前目标时间戳、有效位置、可撤销的就绪标志、预约时刻回执和错误 |
 | `/<机名>/mavros/state`、`extended_state`、`local_position/pose` | 每架机独立的连接、解锁、落地状态和本地位姿 |
-| `/<机名>/uav_ctrl/cmd_pose`、`cmd_vel`、`goal_heartbeat` | 位置巡航与末段视觉速度控制，只有本机 pilot 负责发送 |
+| `/<机名>/uav_ctrl/cmd_pose`、`cmd_vel`、`goal_heartbeat` | 位置巡航与末段固定落点速度控制，只有本机 pilot 负责发送 |
 | `/<机名>/uav_servo/command`、`ack` | 投放命令及同一 ID 的模拟回执。超时不重发、不再次解锁 |
 | `/<机名>/camera/rgb/image_raw`、`camera_info` | Gazebo 提供的 848×480 RGB 图和内参，标称 10 Hz |
-| `/<机名>/precision/phase`、`debug_image`、`target`、`pad_map` | 当前阶段、识别叠加图、相机系观测和估计的局部板心 |
+| `/<机名>/precision/phase`、`debug_image`、`target`、`pad_map` | 当前阶段、识别叠加图、采样期相机系观测和本轮唯一锁定的局部板心 |
 
 - 到点需匹配本次受理与到达时间戳、持续稳定，且位置误差不超过 9 cm、速度不超过 0.10 m/s。任一架先到时仍保持目标心跳。两机都达标后才累计共同停留时间。
 - 目标点通过各自的 `uav_ctrl/land` 交给飞控。等待控制器 `LANDED`、飞控 `armed=false`、地面状态、锁桨之后的新定位样本、低速和投放口对位同时成立。全程没有强制上锁操作。
 - 底座控制器的 `LANDED` 是终态。确认闭合后只重建两台本机控制器，保持 PX4、MAVROS 和定位运行，保留原始坐标系。两个 pilot 确认 OFFBOARD 就绪后，协调节点提出一个共同的 ROS 解锁时刻。两机都回报这个时刻且落地状态仍有效，协调节点才发出解锁许可。收到两机实际解锁和控制器就绪反馈后才发出返航首点。
-- 回到起点上空，两路图像各自连续锁定有效板心后再开始视觉接管。两机分别校正并下降，最后由飞控落地上锁。丢码时暂停下降，超时中止。降落阈值来自本仓库 [precision.yaml](src/precision_bringup/config/precision.yaml) 的 `landing` 段。
 - 运行时使用专用回环网络、进程空间和临时目录。普通终端直接连 11321 无法进入本轮 ROS 图，请使用同轮 `--view` 参数。任务异常会写明中止阶段，退出时只清理本轮仿真。
+
+## 固定码板降落
+
+两机共用[降落参数](src/precision_bringup/config/precision.yaml)中的 `landing` 段，实机读取场地目录中的 `precision.yaml`。每架机独立计算本机的 `map` 坐标，图像和板心均留在本机。
+
+1. `BACK_1 → ACQUIRE`。两机都到达起点上方的航点后保持位置目标和心跳。只在稳定悬停时取样。原图与 `CameraInfo` 必须同一时间戳，视觉节点保留图像时间。对每帧使用同一时间戳的飞控位姿，或在前后两条 `/mavros/local_position/pose` 之间插值位置和四元数。两侧时间差各不超过 55 ms，不向前或向后外推。
+2. `PAD_LOCKED`。将相机系板心经安装外参和该时刻的完整机体姿态变换到 `map`。默认在 3 秒滑动窗口中取至少 8 个不同时间戳的内点，首尾跨度至少 0.35 秒。先按板面高度与搜索半径筛选，再取距三维中位数不超过 4.5 cm 的样本。内点占比须达 70%，最后一帧也需是内点。用内点均值锁定板心，不要求连续检出。每机只发布一次带锁存的 `precision/pad_map`，时间戳为最后一个内点的图像时间。随后关闭识别并悬停等另一架。12 秒内未得到可靠估计会中止，两机都不进入校位。
+3. `ALIGN → DESCEND`。双方就绪后，控制误差为固定板心 XY 减去本机当前 XY。默认误差在 4 cm 内且速度不超过 0.10 m/s，持续 0.55 秒后才下降。下降速度上限 0.15 m/s，水平偏差超过 6 cm 就暂停下降并重新校位。高度按飞控 Z 减实测平面 `pad_z_m` 计算，视觉测得的板面 Z 用于筛选样本和诊断。
+4. `HANDOFF → LAND_HOME`。接近 0.40 m 移交高度时，确认水平误差在 3 cm 内且低速稳定，再请求 `uav_ctrl/land`。锁点后无须继续看到码，原图和调试画面可继续查看。飞控数据过期、定位异常、超出搜索范围、协同中断或 45 秒内未完成校位下降，仍会触发保护。
+
+这种方法要求码板固定，锁点后本机定位原点和轴向保持不变。缓慢定位漂移、相机时延和安装误差会直接影响落点。算法见[图像与位姿配对](src/precision_mission/src/precision_mission/link.py)、[多帧估计和校位](src/precision_mission/src/precision_mission/guidance.py)、[双机放行](src/dual_mission/src/dual_mission/flight.py)。
 
 ## 实机接入
 
@@ -129,12 +139,14 @@ cd ~/uav_dual_ws
 bash start_physical.sh --init vehicles/field
 ```
 
+每机的 `team.yaml → base_vehicle` 同时指向该机的雷达和相机档案。实机只从这个目录的 `camera/` 读取设备参数、内参及安装位姿。已有场地升级时，请按[迁移步骤](docs/deployment.md#相机配置和旧场地迁移)移除旧 `vehicle.yaml` 的 `camera` 段。仿真继续用 Gazebo 相机及模型参数。
+
 将同一份场地参数部署到两机。各机的局域网 IPv4 应已分配，`team.yaml` 要填两台机载电脑的 IP、串口、系统 ID 和各自的底座档案路径。日常入口会自动选择机号、配置 ROS、启动定位与外设、完成配对并管理返航时的控制器交接。无需预先执行 `export`、`roscore` 或分开启动 leader 和 pilot。
 
 | 阶段 | 两机执行相同命令 |
 |---|---|
 | 仅检查网卡与机号，不接触设备 | `bash start_physical.sh --network` |
-| 离线校验航线、控制和相机档案 | `bash start_physical.sh --validate` |
+| 离线校验共享任务和本机相机档案 | `bash start_physical.sh --validate`，开发机可加 `--local uav1` 或 `--local uav2` |
 | 无桨联检，接入设备，不进入任务 | `bash start_physical.sh --prepare` |
 | 完成实机验收并在两机授权后的正式入口 | `bash start_physical.sh` |
 
@@ -151,6 +163,6 @@ bash build.sh -j6
 bash tests/run_offline.sh
 ```
 
-本轮验证使用 `uav_base_ws@635437a` 和 `PX4-Autopilot@8e658a6e2d`。路径可通过 `UAV_BASE_WS` 和 `PX4_ROOT` 指定。需要 MAVROS、gazebo_ros、gazebo_plugins、cv_bridge、支持 ArUco 的 OpenCV、NumPy、PyYAML、允许普通用户创建 Linux 命名空间的系统、iproute2 和 util-linux。
+本轮验证使用 `uav_base_ws@18b64b7` 和 `PX4-Autopilot@8e658a6e2d`。路径可通过 `UAV_BASE_WS` 和 `PX4_ROOT` 指定。需要 MAVROS、gazebo_ros、gazebo_plugins、cv_bridge、支持 ArUco 的 OpenCV、NumPy、PyYAML、允许普通用户创建 Linux 命名空间的系统、iproute2 和 util-linux。
 
 WSLg 需要可用的 X/GLX，查看图像需要 `ros-noetic-rqt-image-view`。无桌面服务器可安装 Xvfb 后执行 `DUAL_VIRTUAL_SCREEN=1 bash start_sim.sh --headless`，虚拟屏幕会在本轮私有环境里启动。仿真项目没有实机自动解锁入口。联飞只同步航点与关键动作，未实现编队跟随、动力学联吊或避障。

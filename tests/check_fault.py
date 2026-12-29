@@ -47,6 +47,10 @@ def verify(run, fault):
                     [e for e in mine if e["event"] == "fcu"][-1]["value"][1] is False and
                     states[-1] == "WAIT_OFFBOARD", name+" armed without peer time confirmation")
         else:
+            pads = [e for e in mine if e["event"] == "pad"]
+            require(len(pads) == (1 if name == "uav1" else 0) and
+                    not [e for e in mine if e["event"] == "vision"][-1]["value"],
+                    name+" acquisition did not stop cleanly")
             require(len(goals) == 2*count and states[-1] == "PAUSED" and states.count("LANDING") == 1 and
                     bool(images) == (name == "uav1") and len(servos) == 3, "unverified visual hold")
         summary["vehicles"][name] = dict(

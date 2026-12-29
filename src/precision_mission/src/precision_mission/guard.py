@@ -2,7 +2,8 @@
 from urllib.parse import urlsplit
 
 
-def verify_graph(environment, uri, use_sim_time, controller, publishers, own_name, use_servo):
+def verify_graph(environment, uri, use_sim_time, controller, publishers, own_name, use_servo,
+                 camera_topics=None):
     sim = environment == "sim"
     addr = urlsplit(uri)
     if (environment not in ("sim", "physical") or (addr.port == 11321) != sim or
@@ -28,8 +29,10 @@ def verify_graph(environment, uri, use_sim_time, controller, publishers, own_nam
                   "/mavros/setpoint_velocity/cmd_vel", "/mavros/setpoint_velocity/cmd_vel_unstamped"):
         if set(publishers.get(topic, [])) - {"/uav_ctrl_node"}:
             raise ValueError("Second flight control source on " + topic)
-    camera = "/iris/camera/rgb" if sim else "/usb_cam"
-    peripherals = {camera+"/image_raw": "/gazebo", camera+"/camera_info": "/gazebo"}
+    if camera_topics is None:
+        camera = "/iris/camera/rgb" if sim else "/usb_cam"
+        camera_topics = (camera+"/image_raw", camera+"/camera_info")
+    peripherals = {topic: "/gazebo" for topic in camera_topics}
     if use_servo:
         peripherals["/uav_servo/ack"] = "/precision_sim_io"
     for topic, simulation_node in peripherals.items():

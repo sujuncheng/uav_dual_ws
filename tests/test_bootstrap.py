@@ -94,7 +94,8 @@ class TestManagedDeployment(unittest.TestCase):
         team["uav2"]["base_vehicle"] = "measurements/aircraft two"
         save(self.folder/"team.yaml", team)
         profile = self.folder/team["uav2"]["base_vehicle"]
-        profile.mkdir(parents=True)
+        profile.parent.mkdir(parents=True)
+        (self.folder/"uav2/lio").rename(profile)
         for file in ("mapping.yaml", "vehicle.yaml", "mavros.yaml", "lidar.json"):
             (profile/file).write_text('{"target_system_id": 1, "key": true}')
         out = self.root/"out"

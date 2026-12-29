@@ -55,6 +55,7 @@ class Link:
         self.servo = servo
         self.data = {}
         self.poses = deque(maxlen=160)
+        self.targets = deque(maxlen=64)
         self._pose_lock = threading.Lock()
         self.goal = None
         self.previous = rospy.Time()
@@ -73,13 +74,13 @@ class Link:
         self.subscribe("/mavros/local_position/velocity_local", TwistStamped, self._speed)
         self.subscribe("/mavros/state", State, lambda msg: self.save("fcu", msg))
         self.subscribe("/precision/camera_ready", Bool, lambda msg: self.save("camera", msg.data))
-        self.subscribe("/precision/target", LandingTarget, lambda msg: self.save("target", msg))
+        self.subscribe("/precision/target", LandingTarget, self._target)
         self.pose_pub = rospy.Publisher("/uav_ctrl/cmd_pose", PoseStamped, queue_size=1)
         self.heartbeat = rospy.Publisher("/uav_ctrl/goal_heartbeat", Time, queue_size=1)
         self.velocity = rospy.Publisher("/uav_ctrl/cmd_vel", TwistStamped, queue_size=1)
         self.enable = rospy.Publisher("/precision/enable_vision", Bool, queue_size=1, latch=True)
         self.phase_pub = rospy.Publisher("/precision/phase", String, queue_size=5, latch=True)
-        self.pad_pub = rospy.Publisher("/precision/pad_map", PointStamped, queue_size=1)
+        self.pad_pub = rospy.Publisher("/precision/pad_map", PointStamped, queue_size=1, latch=True)
         self.enable.publish(False)
         if servo:
             self.servo_pub = rospy.Publisher("/uav_servo/command", Int32MultiArray, queue_size=1)
@@ -124,9 +125,26 @@ class Link:
                 self.poses.append(pose)
                 self.save("pose", pose)
 
-    def history(self):
+    def _target(self, msg):
         with self._pose_lock:
-            return list(self.poses)
+            self.targets.append((time.monotonic(), msg))
+
+    def observations(self, after, max_age):
+        """Hold a recent image until the FCU has supplied the other interpolation endpoint."""
+        batch = []
+        with self._pose_lock:
+            wall, ros = time.monotonic(), now()
+            while self.targets and self.poses:
+                received, msg = self.targets[0]
+                stamp = msg.header.stamp.to_sec()
+                if (stamp <= after or wall - received > max_age
+                        or not -.03 <= ros - stamp <= max_age):
+                    self.targets.popleft()
+                    continue
+                if stamp > self.poses[-1].stamp:
+                    break
+                batch.append(self.targets.popleft()[1])
+            return batch, list(self.poses) if batch else []
 
     def _speed(self, msg):
         v = msg.twist.linear
