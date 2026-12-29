@@ -12,6 +12,7 @@ class Channel:
         self.name = name
         self.run_id = run_id
         self.steps = stages(route)
+        self.delivery = route.outbound[-1][:2] if route.vehicle["environment"] == "physical" else ()
         self.step = 0
         self.timeout = cfg["heartbeat_timeout_s"]
         self.inbox = None
@@ -49,6 +50,8 @@ class Channel:
         io = self.link
         report = Progress(run_id=self.run_id, vehicle=self.name, step=self.step,
                           stage=self.stage, ready=ready, error=error)
+        if self.stage == "PREPARE":
+            report.delivery_xy_m = self.delivery
         if self.stage.startswith("SYNC_"):
             report.arm_at = self.scheduled
         report.header.stamp = rospy.Time.now()

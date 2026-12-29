@@ -56,9 +56,11 @@ class LocalConfig(unittest.TestCase):
         self.assertFalse((self.root/"config").exists())
         self.assertFalse((self.root/"logs").exists())
         self.invoke()
-        self.assertEqual(len(list(self.local.rglob("*.yaml"))), 13)
+        self.assertEqual(len(list(self.local.rglob("*.yaml"))), 11)
         self.assertFalse(self.site.is_symlink())
-        self.assertIs(load_yaml(self.site/"team.yaml")["physical_verified"], False)
+        self.assertIs(load_yaml(self.site/"mission.yaml")["physical_verified"], False)
+        team = load_yaml(self.site/"team.yaml")
+        self.assertEqual(set(team), set(paths.AIRCRAFT))
         self.assertIn("[0.0, 0.0, 1.3, 0]", (self.site/"mission.yaml").read_text())
         real = load_yaml(self.site/"mission.yaml")
         self.assertNotIn("servo", real["uav1"])
@@ -66,8 +68,9 @@ class LocalConfig(unittest.TestCase):
         self.assertEqual(real["startup_timeout_s"], 180)
         self.assertIn("servo", load_yaml(self.local/"mission.yaml")["uav1"])
         for name in paths.AIRCRAFT:
-            self.assertNotIn("camera", load_yaml(self.site/name/"vehicle.yaml"))
-            self.assertEqual((self.site/name/"control.yaml").read_bytes(), CTRL.read_bytes())
+            self.assertEqual(set(team[name]), {"ip", "base_vehicle"})
+            self.assertEqual(set(load_yaml(self.site/name/"vehicle.yaml")), {"board"})
+            self.assertFalse((self.site/name/"control.yaml").exists())
         self.assertIn(str(self.site/"team.yaml"), self.invoke("--show"))
         file = self.local/"mission.yaml"
         file.write_text("# local edits\n")
@@ -79,13 +82,13 @@ class LocalConfig(unittest.TestCase):
         self.assertEqual(self.invoke().count("[创建]"), 2)
         for p, metadata in originals.items():
             self.assertEqual(metadata, (p.read_bytes(), p.stat().st_mtime_ns, p.stat().st_ino))
-        self.assertEqual(self.invoke().count("[保留]"), 13)
+        self.assertEqual(self.invoke().count("[保留]"), 11)
 
     def test_adopt_regular_site_and_preserve_legacy_path(self):
         self.invoke()
         self.legacy.parent.mkdir()
         self.site.rename(self.legacy)
-        file = self.legacy/"uav1/control.yaml"
+        file = self.legacy/"uav1/vehicle.yaml"
         file.write_text("measured: 0.11\n")
         previous = file.stat()
         self.assertEqual(paths.physical_folder(), self.legacy)
@@ -93,7 +96,7 @@ class LocalConfig(unittest.TestCase):
         self.assertEqual(paths.physical_folder(), self.site)
         self.assertTrue(self.legacy.samefile(self.site))
         self.assertFalse(self.site.is_symlink())
-        adopted = self.site/"uav1/control.yaml"
+        adopted = self.site/"uav1/vehicle.yaml"
         self.assertEqual(adopted.read_text(), "measured: 0.11\n")
         self.assertEqual(adopted.stat().st_ino, previous.st_ino)
         self.assertNotIn("[迁移]", self.invoke())
@@ -130,23 +133,70 @@ class LocalConfig(unittest.TestCase):
         self.invoke()
         self.legacy.parent.mkdir()
         shutil.copytree(self.site, self.legacy)
-        (self.legacy/"uav1/control.yaml").write_text("old_field: true\n")
-        (self.site/"uav1/control.yaml").unlink()
+        (self.legacy/"uav1/vehicle.yaml").write_text("old_field: true\n")
+        (self.site/"uav1/vehicle.yaml").unlink()
         self.assertEqual(paths.physical_folder(), self.site)
-        self.assertIn("待初始化 "+str(self.site/"uav1/control.yaml"), self.invoke("--show"))
+        self.assertIn("待初始化 "+str(self.site/"uav1/vehicle.yaml"), self.invoke("--show"))
         self.invoke()
-        self.assertEqual((self.site/"uav1/control.yaml").read_bytes(), CTRL.read_bytes())
-        self.assertEqual((self.legacy/"uav1/control.yaml").read_text(), "old_field: true\n")
+        self.assertEqual((self.site/"uav1/vehicle.yaml").read_bytes(), (paths.PRECISION/"physical.example.yaml").read_bytes())
+        self.assertEqual((self.legacy/"uav1/vehicle.yaml").read_text(), "old_field: true\n")
 
     def test_incomplete_verified_site_does_not_acquire_new_defaults(self):
         self.invoke()
-        team = self.site/"team.yaml"
+        team = self.site/"mission.yaml"
         team.write_text("physical_verified: true\n")
-        missing = self.site/"uav1/control.yaml"
+        missing = self.site/"uav1/vehicle.yaml"
         missing.unlink()
         self.assertIn("physical_verified", self.invoke(ok=False))
         self.assertFalse(missing.exists())
         self.assertEqual(team.read_text(), "physical_verified: true\n")
+
+    def make_old_site(self):
+        self.invoke()
+        mission = load_yaml(self.site/"mission.yaml")
+        mission.pop("physical_verified")
+        (self.site/"mission.yaml").write_text(yaml.safe_dump(mission))
+        team = load_yaml(self.site/"team.yaml")
+        team["physical_verified"] = True
+        for i, name in enumerate(paths.AIRCRAFT):
+            team[name].update(ip="192.0.2.1%d" % i, fcu_url="/dev/ttyUSB2:921600", target_system_id=42+i)
+            old = self.site/name/"vehicle.yaml"
+            unit = load_yaml(old)
+            unit["board"]["min_side_px"] = 15+i
+            unit.update(environment="physical", servo={"open_deg": 8+i})
+            old.write_text(yaml.safe_dump(unit))
+            (self.site/name/"control.yaml").write_text("old: true\n")
+        (self.site/"team.yaml").write_text(yaml.safe_dump(team))
+
+    def test_explicit_old_site_conversion_keeps_measurements_and_revokes_authorization(self):
+        self.make_old_site()
+        before = {p.relative_to(self.site): p.read_bytes() for p in self.site.rglob("*") if p.is_file()}
+        self.assertIn("--migrate", self.invoke(ok=False))
+        self.assertIn("--migrate", self.invoke("--show"))
+        self.assertIn("[迁移]", self.invoke("--migrate"))
+        archive, = (self.root/"config/backups").iterdir()
+        self.assertEqual(len(before), 7)
+        for key, old in before.items():
+            self.assertEqual((archive/key).read_bytes(), old)
+        self.assertEqual(load_yaml(archive/"uav1/servo.yaml")["open_deg"], 8)
+        self.assertIs(load_yaml(self.site/"mission.yaml")["physical_verified"], False)
+        self.assertEqual(load_yaml(self.site/"team.yaml")["uav2"]["ip"], "192.0.2.11")
+        self.assertEqual(load_yaml(self.site/"uav2/vehicle.yaml")["board"]["min_side_px"], 16)
+        self.assertEqual(len(list(self.site.rglob("*.yaml"))), 5)
+        self.assertEqual(self.invoke().count("[保留]"), 11)
+        self.assertIn("无需迁移", self.invoke("--migrate", str(self.site)))
+
+    def test_migration_will_not_touch_unknown_or_linked_data(self):
+        self.make_old_site()
+        p = self.site/"uav1/control.yaml"
+        link = self.root/"external"
+        p.rename(link)
+        p.symlink_to(link)
+        team = (self.site/"team.yaml").read_bytes()
+        self.assertIn("链接", self.invoke("--migrate", ok=False))
+        self.assertTrue(p.is_symlink())
+        self.assertEqual((self.site/"team.yaml").read_bytes(), team)
+        self.assertFalse((self.root/"config/backups").exists())
 
     def test_missing_base_is_actionable(self):
         self.env["UAV_BASE_WS"] += "_missing"

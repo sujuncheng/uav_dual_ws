@@ -1,7 +1,7 @@
 """The leader only authorizes a transition while both live reports agree."""
 import math
 
-from .plan import NAMES, distance, stages
+from .plan import NAMES, check_delivery, distance, stages
 
 
 class Abort(RuntimeError):
@@ -118,6 +118,13 @@ class Barrier:
         if not fresh:
             self.together = None
             return False
+        # Manual split launches also pass this gate, even without --check-pair.
+        if self.stage == "PREPARE" and "MANUAL_OUT" in self.steps:
+            endpoints = {n: self.reports[n][2].delivery_xy_m for n in NAMES}
+            try:
+                check_delivery(self.routes, endpoints, self.cfg["min_separation_m"])
+            except ValueError as exc:
+                raise Abort(str(exc)) from exc
         if self.together is None:
             self.together = now
             if self.stage == "RELEASE":

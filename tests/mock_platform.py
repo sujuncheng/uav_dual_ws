@@ -12,8 +12,9 @@ import yaml
 
 def start_lio(app, profile, communication):
     params = yaml.safe_load((profile/"mavros.yaml").read_text())
-    system = int(app.name[-1])
-    if (params["target_system_id"] != system or params["fcu_url"] != "/dev/testFCU:921600"
+    system = 20+int(app.name[-1])
+    vehicle = yaml.safe_load((profile/"vehicle.yaml").read_text())
+    if (params["target_system_id"] != system or vehicle["fcu_url"] != "/dev/testFCU:921600"
             or "tgt_system:="+str(system) not in communication):
         raise RuntimeError("Invalid MAVROS launch arguments")
     app.launch("lio", [sys.executable, "tests/mock_devices.py", app.name, "mavros"])

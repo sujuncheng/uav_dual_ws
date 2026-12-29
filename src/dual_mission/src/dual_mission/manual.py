@@ -27,7 +27,7 @@ class ExternalController:
 class PhysicalAircraft(GroundLink):
     def __init__(self, sync, site):
         route = site.routes[sync.name]
-        if site.team["physical_verified"] is not True or route.vehicle["environment"] != "physical":
+        if site.cfg["physical_verified"] is not True or route.vehicle["environment"] != "physical":
             raise StopMission("Physical profile has not been approved")
         self.site = site
         super().__init__(sync, ExternalController(self), route, site.cfg)

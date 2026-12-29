@@ -4,7 +4,7 @@
 
 **仿真**使用 ROS Noetic、PX4 SITL 和 Gazebo Classic。两架机都使用下视相机和原图中的嵌套 ArUco 板。舵机由 ROS 节点模拟命令与回执，没有接入硬件，也没有模拟载荷脱离后的动力学。双机工作空间内含视觉、码板、校位降落与外设启动代码，唯一需要叠加的项目工作空间是 `uav_base_ws`。
 
-**实机适配**在两台机载电脑上都运行 `bash start_physical.sh`，程序按 `config/local/physical/team.yaml` 中的 IP 识别机号、配置 ROS 网络、启动本机设备并配对。每台电脑有独立的 ROS Master，仅同步任务阶段与进度。两个航段都需要飞手手动解锁、切入 OFFBOARD。默认关闭任务授权，详见[双机实机部署与验收](docs/deployment.md)。已通过隔离双机接口测试，尚未进行实机飞行。
+**实机适配**在两台机载电脑上都运行 `bash start_physical.sh`，程序按 `config/local/physical/team.yaml` 中的 IP 识别机号、配置 ROS 网络、启动本机设备并配对。每台电脑有独立的 ROS Master，同步任务阶段、进度和投放补偿后的末段终点。两个航段都需要飞手手动解锁、切入 OFFBOARD。默认关闭任务授权，详见[双机实机部署与验收](docs/deployment.md)。已通过隔离双机接口测试，尚未进行实机飞行。
 
 [本轮双机回放](docs/results/pose_ref_flight.html) · [固定落点仿真与故障测试](docs/validation.md#固定落点回归) · [初始化本地参数](#初始化本地参数) · [航线模板](src/dual_mission/config/mission.yaml) · [降落模板](src/precision_bringup/config/precision.yaml)
 
@@ -18,7 +18,7 @@ bash init_local_config.sh
 bash init_local_config.sh --show
 ```
 
-[初始化脚本](init_local_config.sh)生成 `config/local/` 下的 13 份 YAML。重复执行只补缺失文件，保留已有参数和其他资料。`--show` 只读，列出默认生效的配置和两机底座档案路径。Git 忽略整个目录，换机请单独备份。改完参数重启对应程序即可，无需重新编译。
+[初始化脚本](init_local_config.sh)生成 `config/local/` 下的 11 份 YAML，仿真 6 份，实机 5 份。重复执行只补缺失文件，保留已有参数和其他资料。`--show` 只读，列出默认生效的配置和两机底座档案路径。Git 忽略整个目录，换机请单独备份。改完参数重启对应程序即可，无需重新编译。
 
 | `config/local/` 下的路径 | 用途 |
 |---|---|
@@ -27,13 +27,15 @@ bash init_local_config.sh --show
 | `precision.yaml` | 仿真视觉锁点、校位和降落阈值 |
 | `sim.yaml`、`sim_camera.yaml` | 两机共用的仿真码板尺寸、相机帧率和针孔内参 |
 | `control.yaml` | 两机共用的仿真底座参数，包括巡航速度和围栏。入口固定仿真模式、禁用单机自启、外部里程计检查与飞控参数写入，目标心跳超时固定为 1 秒 |
-| `physical/team.yaml` | 实机 IP、飞控串口、系统 ID、各自的 `base_vehicle` 和任务授权 |
-| `physical/mission.yaml`、`physical/precision.yaml` | 实机双机航线、同步投放时序、视觉校位及降落参数 |
-| `physical/uav1/`、`physical/uav2/` | 各自的 `vehicle.yaml` 配置实测码板和舵机，`control.yaml` 配置飞控底座和围栏 |
+| `physical/team.yaml` | 每架机只填机载电脑 `ip` 和底座机体档案路径 `base_vehicle` |
+| `physical/mission.yaml`、`physical/precision.yaml` | 实机航线、任务授权、同步投放时序、视觉校位及降落参数 |
+| `physical/uav1/`、`physical/uav2/` | 各自的 `vehicle.yaml` 只包含 `board`，设置实测码板尺寸和识别阈值 |
 
 **仿真按文件选择**，命令行 `--mission`、`--simulation` 优先，然后读取本地同名文件，缺失时才使用包内模板。无效文件、断开的链接或缺少必填字段会报错。启动时将选定参数复制到本轮 `logs/dual_*/`，场景、视觉、控制器和验收都使用本轮副本。等待起飞时修改本地参数也只影响下次启动。
 
-**实机按完整场地选择**，显式目录优先，默认使用 `config/local/physical/`。两台机载电脑必须同步这 7 个场地文件，可在 `uav1` 和 `uav2` 下分别调参。实机相机内外参、雷达标定沿用本机 `uav_base_ws` 档案，不复制到本项目。首次初始化保留 `physical_verified: false`，需要填入实测值并完成验收。已有 `vehicles/field` 的用户请查看[旧场地处理](docs/deployment.md#2-建立场地档案)。
+**实机按完整场地选择**，显式目录优先，默认使用 `config/local/physical/`。两台机载电脑同步 5 个场地文件。每台电脑只需自己的 `uav_base_ws/config/vehicles/<机体>/`，其中维护飞控串口、MAVROS 系统 ID、控制器、雷达、相机与舵机。`physical/mission.yaml` 中的 `physical_verified` 默认关闭。
+
+**从旧版升级**时，先执行 `bash init_local_config.sh --migrate`。脚本将原来的 7 份场地文件备份到 Git 忽略的 `config/backups/`，保留航线、IP、机体路径和码板，清除实机任务授权。再将旧硬件参数与机体档案逐机核对。旧底座机体可用 `python3 scripts/vehicle.py init-servo config/vehicles/<机体>` 补建舵机配置。详见[旧场地处理](docs/deployment.md#2-建立场地档案)。
 
 ## 工作空间边界
 
@@ -45,7 +47,7 @@ bash init_local_config.sh --show
 | [precision_bringup](src/precision_bringup) | 下视相机与舵机接入、降落参数、Gazebo 世界和码板纹理 |
 | 外部 `uav_base_ws` | Livox、FAST-LIO、MAVROS、控制器及相机、串口驱动 |
 
-`src` 下四个包同仓库维护、一起编译。仿真使用 PX4 SITL 和 Gazebo，实机直接调用底座的定位、飞控通信和控制器 launch 文件与预检工具。底座需包含 `b1b1cf5` 引入的 `cmd_pose_ref` 和断流保护。`LandingTarget.msg` 新增了原图角点，升级时先重新编译底座，再在两台电脑上分别运行 `bash build.sh -j6`，并重新编译直接订阅该消息的外部节点。
+`src` 下四个包同仓库维护、一起编译。仿真使用 PX4 SITL 和 Gazebo，实机直接调用底座的定位、飞控通信和控制器 launch 文件与预检工具。底座需包含 `uav_bringup.profile`、`uav_servo.configuration`、`cmd_pose_ref` 和断流保护。`dual_mission/Progress` 新增 `delivery_xy_m` 字段，两台机载电脑都要先在底座执行 `bash build.sh full`，再在 dual 执行 `bash build.sh -j6`。直接订阅该消息的外部节点也需同步更新。
 
 ## 从 WSL2 启动
 
@@ -167,12 +169,12 @@ bash start_sim.sh --mission docs/results/variant.yaml --gui --view both
 
 先按[初始化本地参数](#初始化本地参数)生成本机配置，再按[部署说明](docs/deployment.md)构建机载依赖。初始化不连接飞控。
 
-将同一份场地参数部署到两机。各机的局域网 IPv4 应已分配，`team.yaml` 要填两台机载电脑的 IP、串口、系统 ID 和各自的底座档案路径。日常入口会自动选择机号、配置 ROS、启动定位与外设、完成配对并管理返航时的控制器交接。无需预先执行 `export`、`roscore` 或分开启动 leader 和 pilot。
+将同一份场地参数部署到两机。各机的局域网 IPv4 应已分配，`team.yaml` 要填两台机载电脑的 IP 和各自的底座档案路径。日常入口会自动选择机号、配置 ROS、启动定位与外设、完成配对并管理返航时的控制器交接。无需预先执行 `export`、`roscore` 或分开启动 leader 和 pilot。
 
 | 阶段 | 两机执行相同命令 |
 |---|---|
 | 仅检查网卡与机号，不接触设备 | `bash start_physical.sh --network` |
-| 离线校验共享任务和本机相机档案 | `bash start_physical.sh --validate`，开发机可加 `--local uav1` 或 `--local uav2` |
+| 离线校验共享任务和本机底座档案 | `bash start_physical.sh --validate`，开发机可加 `--local uav1` 或 `--local uav2` |
 | 无桨联检，接入设备，不进入任务 | `bash start_physical.sh --prepare` |
 | 完成实机验收并在两机授权后的正式入口 | `bash start_physical.sh` |
 
@@ -190,6 +192,6 @@ bash build.sh -j6
 bash tests/run_offline.sh
 ```
 
-本轮验证使用 `uav_base_ws@b1b1cf5` 和 `PX4-Autopilot@8e658a6e2d`。路径可通过 `UAV_BASE_WS` 和 `PX4_ROOT` 指定。需要 MAVROS、gazebo_ros、gazebo_plugins、cv_bridge、支持 ArUco 的 OpenCV、NumPy、PyYAML、允许普通用户创建 Linux 命名空间的系统、iproute2 和 util-linux。
+本轮验证使用含机体舵机档案的底座和 `PX4-Autopilot@8e658a6e2d`。路径可通过 `UAV_BASE_WS` 和 `PX4_ROOT` 指定。需要 MAVROS、gazebo_ros、gazebo_plugins、cv_bridge、支持 ArUco 的 OpenCV、NumPy、PyYAML、允许普通用户创建 Linux 命名空间的系统、iproute2 和 util-linux。
 
 WSLg 需要可用的 X/GLX，查看图像需要 `ros-noetic-rqt-image-view`。无桌面服务器可安装 Xvfb 后执行 `DUAL_VIRTUAL_SCREEN=1 bash start_sim.sh --headless`，虚拟屏幕会在本轮私有环境里启动。仿真项目没有实机自动解锁入口。联飞只同步航点与关键动作，未实现编队跟随、动力学联吊或避障。

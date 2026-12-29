@@ -28,7 +28,7 @@ def publisher(topic, kind):
 
 def fcu(name):
     rospy.set_param("~fcu_url", "/dev/testFCU:921600")
-    rospy.set_param("~target_system_id", int(name[-1]))
+    rospy.set_param("~target_system_id", 20+int(name[-1]))
     state = State(connected=True, armed=False, mode="POSCTL")
     ground = ExtendedState(landed_state=ExtendedState.LANDED_STATE_ON_GROUND)
     pose, speed = PoseStamped(), TwistStamped()
@@ -151,8 +151,9 @@ def vision(name):
 
 
 def servo(name):
-    rospy.set_param("~port", "/dev/testServo")
-    rospy.set_param("~baud", 57600)
+    from uav_servo.configuration import load_servo_config
+    for key, value in load_servo_config(ROOT/name/"lio").items():
+        rospy.set_param("~"+key, value)
     ack = publisher("uav_servo/ack", Int32)
     angles = []
 

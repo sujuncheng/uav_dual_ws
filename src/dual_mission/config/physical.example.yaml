@@ -1,13 +1,8 @@
-# 两台机载电脑必须使用相同的目录内容。启动程序按网卡 IPv4 识别机号并自动设置 ROS 网络。
-# 仅在完成无桨验收后更改该项。false 时只允许检查和外设接入，拒绝任务。
-physical_verified: false
+# 两台机载电脑使用相同的场地文件。本机按网卡 IP 匹配机号，只读取自己的底座档案。
+# base_vehicle 可使用 ~/ 路径、绝对路径、相对 team.yaml 的路径。
 uav1:
-  base_vehicle: ~/uav_base_ws/config/vehicles/uav1        # 底座机体目录（含雷达和 camera/），也可相对 team.yaml
-  ip: null                      # 机载电脑 IPv4，不是 Livox 或飞控的 IP
-  fcu_url: null                 # 例如 /dev/ttyACM0:921600，必须与本机 MAVROS 一致
-  target_system_id: null        # 分开核对各机 PX4 与 MAVROS
+  base_vehicle: ~/uav_base_ws/config/vehicles/uav1
+  ip: null    # 机载电脑 IPv4
 uav2:
-  base_vehicle: ~/uav_base_ws/config/vehicles/uav2        # 底座机体目录（含雷达和 camera/），也可相对 team.yaml
+  base_vehicle: ~/uav_base_ws/config/vehicles/uav2
   ip: null
-  fcu_url: null
-  target_system_id: null

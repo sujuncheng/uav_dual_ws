@@ -14,7 +14,7 @@ from .site import check_controller
 
 
 def check_fcu(master, site, name):
-    unit = site.team[name]
+    unit = site.connections[name]
     if (master.getParam("/mavros/fcu_url") != unit["fcu_url"] or
             master.getParam("/mavros/target_system_id") != unit["target_system_id"]):
         raise RuntimeError("FCU link or system ID mismatch on "+name)
@@ -52,8 +52,7 @@ def check_platform(site, name, peripherals=True, owner=None):
                 or master.getParam("/precision_vision/base_vehicle") != cam["base_vehicle"]
                 or master.getParam("/precision_vision/camera_digest") != cam["digest"]
                 or master.getParam("/uav_cam_node") != cam["settings"]
-                or master.getParam("/uav_servo_serial/port") != servo["port"]
-                or master.getParam("/uav_servo_serial/baud") != servo["baud"]):
+                or master.getParam("/uav_servo_serial") != servo):
             raise RuntimeError("Camera or servo profile mismatch on "+name)
     for node, topics in sources.items():
         for topic in topics:

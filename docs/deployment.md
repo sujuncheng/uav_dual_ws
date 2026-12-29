@@ -16,45 +16,58 @@ bash start_physical.sh
 ```bash
 # 缺少运行依赖时安装
 sudo apt install python3-yaml iproute2 util-linux ros-noetic-rosserial-python
-# 检出两个项目后就可以初始化，无需 ROS 环境或连接设备
+# 以下用于新机。旧版有 7 个场地文件时，请先按第 2 节迁移
 (cd ~/uav_dual_ws && bash init_local_config.sh && bash init_local_config.sh --show)
-(cd ~/uav_base_ws && bash build.sh full)  # 需要包含相机档案、cmd_pose_ref 及其断流保护的版本
+(cd ~/uav_base_ws && bash build.sh full)  # 含舵机档案、飞控连接读取与连续位置参考的版本
 (cd ~/uav_dual_ws && bash build.sh -j4)
 ```
 
 若底座不在 `~/uav_base_ws`，在初始化和构建双机项目前设置 `UAV_BASE_WS`，例如 `export UAV_BASE_WS=/opt/uav_base_ws`。该变量用于查找控制器模板和编译依赖。各机的实测标定路径仍由 `team.yaml` 中的 `base_vehicle` 决定。运行时从编译后的环境定位底座，请保留底座源码与启动脚本。识别节点、视觉校位算法、消息、模型、外设入口均随本仓库部署。实机无需启动 Gazebo 或 PX4 SITL。
 
-升级要求两机的 `uav_base_ws` 都包含 `b1b1cf5` 引入的连续地图位置接口。确认本机运行的 `/uav_ctrl_node` 订阅 `/uav_ctrl/cmd_pose_ref`，预检会拒绝缺少该订阅的旧控制器和额外的 `/uav_ctrl/cmd_vel` 发布者。`precision_vision/LandingTarget` 新增 `corners_px`，ROS 消息校验值随之变化。请同步更新并重新编译两机的 `dual` 以及订阅此消息的外部程序，重新加载各自的工作空间环境。
+两机需先更新底座，再更新双机工作空间。底座提供 `uav_bringup.profile`、`uav_servo.configuration` 和 `/uav_ctrl/cmd_pose_ref`。本版 `dual_mission/Progress` 增加 `delivery_xy_m`，用于校验投放口补偿后的飞行路径。较早版本的 `precision_vision/LandingTarget` 还增加了 `corners_px`。请重新编译两端代码及使用这些消息的外部程序，并在新终端加载环境。
 
 ## 2. 建立场地档案
 
-两机都可在首次检出时运行 `bash init_local_config.sh`。在一处维护 `config/local/physical/` 的 7 份文件，调好后将整个场地目录同步给两台机载电脑。`config/local/` 与旧的 `vehicles/` 均被 Git 忽略，请单独备份。底座标定留在各自的机体档案内。
+每台电脑运行 `bash init_local_config.sh` 后，在一处维护 `config/local/physical/` 的 5 份文件，调好后同步给两台机载电脑。`config/local/`、`config/backups/` 与旧的 `vehicles/` 均被 Git 忽略，换机时请单独备份。每台只需自己的底座机体档案。
 
-- **查看与补齐**　`bash init_local_config.sh --show` 列出默认路径，不创建文件。重复初始化只补缺失项，已存在的文件不会被新版模板覆盖。若已验收的实机档案缺少文件，先核查并将 `physical_verified` 恢复为 `false`，再补齐并重新验收。
-- **旧工作空间**　没有 `config/local/physical` 时，实机入口兼容 `vehicles/field`。首次初始化会把普通的旧场地目录原样移入 `config/local/physical`，旧路径保留 WSL 兼容链接。用 Windows 编辑时进入新目录。原目录若为链接、挂载点、含符号链接，或 `base_vehicle` 使用带 `..` 的相对路径，则保留原位置，按 `--show` 输出维护。两处同时存在时默认使用新目录。迁移前退出所有任务并备份旧档案。
+### 从旧版迁移
+
+旧版本在 `team.yaml` 写有 `physical_verified`、串口或系统 ID，在 `uavN/vehicle.yaml` 写有 `servo`，另有两份 `uavN/control.yaml`。先停止任务，在保留完整旧场地的机器上执行一次。
+
+```bash
+cd ~/uav_dual_ws
+bash init_local_config.sh --migrate
+bash init_local_config.sh
+bash init_local_config.sh --show
+```
+
+1. 迁移工具将 7 份原文件备份到 `config/backups/<场地>-<随机后缀>/`，分别提取旧的 `uavN/servo.yaml`，保留场地的 IP、机体路径、航线、码板和视觉参数。迁移后的 `mission.yaml` 设置为 `physical_verified: false`。对其他场地可用 `--migrate 目录`。
+2. 在**对应的机体**上逐项比较备份与底座，核实旧 `team.yaml` 的串口和系统 ID、旧 `control.yaml` 以及提取出的舵机参数。迁移工具不会覆盖底座。原文件中未测量的空值仍需实测，旧机体缺少 `servo/` 时见下节。
+3. 用新场地的 5 份文件替换两机的旧场地。先保留各机的必要备份，避免只合并文件导致旧 `uavN/control.yaml` 残留。可在另一台也先执行 `--migrate`，再同步 5 份文件。若旧场地有链接、缺失或混用格式，工具会拒绝转换，请在独立的新场地中逐项核对后再切换。
+4. 迁移后分别离线检查、重新进行无桨联检和验收。正式任务只认 `mission.yaml` 中的授权。
+
+### 初始化与路径选择
+
+- **查看与补齐**　`bash init_local_config.sh --show` 只列出路径。重复初始化只补缺失文件。已验收档案缺少文件时，先核查并将 `mission.yaml` 中的 `physical_verified` 恢复为 `false`，再补齐并重新验收。
+- **旧工作空间**　没有 `config/local/physical` 时兼容 `vehicles/field`。完成格式迁移后，初始化会把普通旧目录移入 `config/local/physical`，旧路径保留 WSL 兼容链接。含符号链接的目录、挂载点或引用外部相对路径的场地会保留在原位置，按 `--show` 输出维护。
 - **其他场地**　编译后执行 `bash start_physical.sh --init config/local/site_b` 可创建独立的新档案，此命令拒绝覆盖已有目录。用 `bash start_physical.sh --validate config/local/site_b` 检查。指定目录时整套使用该目录，不从默认场地或仿真配置拼接缺少的文件。
 
-先填 [team.yaml 模板](../src/dual_mission/config/physical.example.yaml) 对应的 `config/local/physical/team.yaml`。下面的 IP、设备号和系统 ID 仅用于说明格式。
+先填 [team.yaml 模板](../src/dual_mission/config/physical.example.yaml) 对应的 `config/local/physical/team.yaml`。下面的 IP 和机体目录仅为示例。
 
 ```yaml
-physical_verified: false
 uav1:
   ip: 192.168.50.11
   base_vehicle: ~/uav_base_ws/config/vehicles/uav1
-  fcu_url: /dev/ttyACM0:921600
-  target_system_id: 1
 uav2:
   ip: 192.168.50.12
   base_vehicle: ~/uav_base_ws/config/vehicles/uav2
-  fcu_url: /dev/ttyACM0:921600
-  target_system_id: 2
 ```
 
 `ip` 对应机载电脑之间通信所用的网卡。系统需提前通过静态配置或 DHCP 保留地址获得这些 IP，程序只设置当前进程和子进程的 ROS 环境，不修改网卡、路由或 `.bashrc`。飞控串口名和相机设备名在不同电脑上可以相同。两台电脑上的 IP 必须不同。请逐机核实 PX4 的实际系统 ID，程序不写飞控系统 ID。
 
 ### 每架机的底座档案
 
-已有标定档案时，将 `base_vehicle` 指向对应目录即可。支持相对场地目录的路径、绝对路径和 `~/uav_base_ws/config/vehicles/机号`。未填写该字段的旧档案默认查找 `uav1/lio`、`uav2/lio`。运行时每台电脑只需本机的底座档案，雷达和下视相机共用一个目录。目录名与机号没有强制对应关系。例如实际档案名为 `uav_l`，就将对应机号的 `base_vehicle` 指向 `~/uav_base_ws/config/vehicles/uav_l`。
+已有标定档案时，将 `base_vehicle` 指向对应目录即可。支持相对场地目录的路径、绝对路径和 `~/uav_base_ws/config/vehicles/机号`。原先未写路径的旧版档案会在迁移时补入 `uav1/lio` 或 `uav2/lio`。新格式要求两个机号都填写路径，每台电脑只读取自己的硬件。目录名与机号没有强制对应关系。例如实际档案名为 `uav_l`，就将对应机号的 `base_vehicle` 指向 `~/uav_base_ws/config/vehicles/uav_l`。
 
 新建档案时可用底座工具。以下为两台 Mid360s 的示例，按实物选择 `mid360`、`mid360s` 或 `mid360l`。已有测量文件时跳过建档。
 
@@ -64,9 +77,32 @@ cd ~/uav_base_ws
 python3 scripts/vehicle.py init config/vehicles/uav1 --model mid360s
 ```
 
-建档后还需完成标定。应核对 `vehicle.yaml` 的雷达型号、`lidar.json` 的雷达和主机 IP、`mapping.yaml` 的外参和时间偏移，以及 `mavros.yaml`。启动程序复制这四个文件至本轮日志下的 `lio/`，将 `team.yaml` 中的飞控串口和目标系统 ID 应用到运行副本，并调用底座校验。原标定文件保持不变。为兼容两机不同的系统 ID，启动器直接向底座 `bridge_mavros.launch` 传入 `tgt_system`。打开设备前用 `roslaunch --dump-params` 检查生效值，启动后再次核对 MAVROS 实际参数和设备数据。控制器使用下表中的独立配置。
+以下路径均相对于 `base_vehicle`。每个参数只在对应机体设置一次。下表中 `vehicle.yaml` 属于底座，同名的 dual 文件仅描述场地码板。
 
-### 相机配置和旧场地迁移
+| 底座文件 | 生效参数 |
+|---|---|
+| `vehicle.yaml` | 雷达型号、飞控串口 `fcu_url`、标定日期 |
+| `mavros.yaml` | `target_system_id` 对应本机实际 PX4 系统 ID。旧档案未指定时沿用底座默认值 1，逐机核实。不要根据 `uav1`、`uav2` 猜测 ID |
+| `lidar.json`、`mapping.yaml` | 雷达和主机地址、外参、时间偏移 |
+| `control.yaml` | 本机控制与围栏。双机任务要求存在该文件，启用实机和外部定位监测，关闭仿真自启与飞控参数写入 |
+| `camera/` | 采集设备、内参和安装位姿 |
+| `servo/servo.yaml` | 串口、波特率、投放通道、投放口偏移、闭合角、投放角、其他通道角度与回执超时 |
+
+启动器原样复制底座的 `vehicle.yaml`、`lidar.json`、`mapping.yaml`、`mavros.yaml` 到本轮日志的 `lio/` 并调用底座校验。通信通过 `uav_bringup/communication.launch` 启动，显式传入底座解析的 `fcu_url` 和 `tgt_system`。接入前用 `roslaunch --dump-params` 检查，接入后再次核对 MAVROS 实际参数。
+
+### 舵机配置
+
+```bash
+cd ~/uav_base_ws
+# 仅旧机体缺少 servo/ 时执行
+python3 scripts/vehicle.py init-servo config/vehicles/uav1
+# 编辑该机体的 servo/servo.yaml，再做离线检查
+python3 scripts/vehicle.py servo config/vehicles/uav1
+```
+
+`position_flu_m` 是飞控原点到投放口的实测偏移，前 X、左 Y、上 Z，单位米。`channel` 从 0 起，`idle_deg` 的长度匹配 3 路或 6 路固件。`closed_deg` 默认 90°，`open_deg` 默认 0°。核对机构行程和所有通道的角度。飞控、相机与舵机必须各用独立设备。任务入口自动启动底座串口桥，单独调试的 `start_servo.sh` 须事先退出。
+
+### 相机配置
 
 先在各自的 `uav_base_ws` 中核对本机设备。以 1 号机为例，使用已建的机体目录。标定前关闭已有的相机节点。
 
@@ -86,7 +122,7 @@ bash start_camera.sh --vehicle config/vehicles/uav1 --calibrate
 
 底座默认用 `calibration_file: auto` 和 `extrinsics_file: auto` 解析相邻文件，也支持按 `camera.yaml` 所在目录解析的相对路径和绝对路径。程序调用底座的 `uav_cam.configuration`，按与底座静态 TF 相同的顺序组合 `base_link ← camera_link ← 光学帧`。光学系为右、下、前。设置 `publish_tf: false` 时仍需提供实测安装外参，计算使用同一档案的固定变换。缺少内参、安装四元数无效、镜头未朝下或分辨率不匹配时，预检将拒绝启动。不要用零四元数、仿真内参或原来的角度修正值代替实测安装参数。
 
-旧场地升级前先备份。将 `physical_verified` 恢复为 `false`，将设备与匹配的标定放到本机底座档案，删除两份双机 `uavN/vehicle.yaml` 中旧的 `camera` 段。旧版 `uavN/camera.yaml` 不再读取。对照[降落参数模板](../src/precision_bringup/config/precision.yaml)更新现场 `precision.yaml`。缺失的采样窗口、跨度、位置配对容差和离群阈值会补默认值，原 `min_frames` 仍生效，旧 `loss_timeout_s` 已停用。两台机载电脑部署相同的场地文件。
+更早版本若还有独立 `camera` 段，先按本节迁好底座标定，在新场地核对数据。对照[降落参数模板](../src/precision_bringup/config/precision.yaml)更新现场 `precision.yaml`。缺失的采样窗口、跨度、位置配对容差和离群阈值会补默认值，原 `min_frames` 仍生效，旧 `loss_timeout_s` 已停用。两台机载电脑部署相同的场地文件。
 
 入口将机体目录传给 `uav_cam/camera.launch` 的 `vehicle` 参数，每台电脑只启动一个采集节点。即使打开 `publish_rectified`，识别也只使用 `image_topic` 原图与 `info_topic`。调试单机时可单独执行底座的 `start_camera.sh --vehicle ...`，正式使用双机入口前先关闭它。相机时间戳取自底座 OpenCV 读帧返回时的 ROS 时间，不能反映硬件曝光与传输延迟。现场需检查时间同步、采集缓冲和悬停时的定位波动。
 
@@ -104,14 +140,14 @@ python3 src/precision_vision/scripts/detect_image.py /path/to/raw.png \
 
 ### 两机共享的任务和测量文件
 
-两台电脑上应保留以下文件的相同副本。配对时会对这些文件和 `team.yaml` 计算摘要，文件内容不同会阻止任务开始。本地底座的雷达与相机文件不计入跨机摘要。每机另外校验自己的相机配置、内参和安装外参摘要，启动或更换控制器时档案发生变化会中断流程。
+两台电脑上的 5 份场地文件必须一致。两机交换这些文件的摘要。底座硬件各自维护，启动器单独检查本机飞控、雷达、相机、舵机及控制器档案是否发生变化。参数变化时需重新核查并启动。
 
 | 场地目录中的文件 | 配置内容 |
 |---|---|
-| `mission.yaml` | 两机各自原点、去程航点、投放口目标、最小间距、地面等待和超时。由此自动生成倒序返航。初始化示例的准备时限为 180 秒 |
+| `team.yaml` | 每架机各有 `ip`、`base_vehicle` 两个字段 |
+| `mission.yaml` | `physical_verified`、两机各自原点、去程航点、投放口目标、最小间距、地面等待和超时。由此自动生成倒序返航。初始化示例的准备时限为 180 秒 |
 | `precision.yaml` | 悬停采样帧数与时间窗、飞控位姿配对容差、离群判据、校位和移交高度、速度阈值。保留 `drop.enabled: true` 以使用带回执的投放机构。兼容旧档案中的单机字段，航点和投放只按双机任务执行 |
-| `uav1/vehicle.yaml`、`uav2/vehicle.yaml` | 实测码板尺寸、投放口偏移、舵机端口、通道和角度。默认闭合 90°、打开 0°，核对所有通道的安全角 |
-| `uav1/control.yaml`、`uav2/control.yaml` | 本机控制器与围栏。启用实机模式及 `/Odometry` 和 `/mavros/odometry/out` 监测，关闭仿真自启和动态修改飞控参数 |
+| `uav1/vehicle.yaml`、`uav2/vehicle.yaml` | 各自起点的 `board` 实测尺寸与识别阈值 |
 
 各机以启动定位时的位置为本机 `map` 原点，初始前 X、左 Y、上 Z，位置单位为米，角度单位为度。两机初始轴向需平行同向。`origin_xy_m` 是各自原点在公共场地中的偏移，程序只做平移。投放点和起点应位于同一水平面附近，地面锁桨后需满足 `|z| ≤ 0.30 m`。去程与返程保持同一定位原点，禁止在投放点重启定位。间距检查没有考虑全部定位漂移、链路延迟及动态障碍物。
 
@@ -140,10 +176,10 @@ bash start_physical.sh --validate
 ```
 
 - `--network` 只需填好两机 IP。程序从已启用的网卡中查找地址，恰好匹配一台才继续。若本机同时匹配两机、均未匹配、地址重复或手工指定错误机号，程序停止。该检查不打开设备或连接 Master。
-- `--validate` 离线检查共享档案、机体相机档案并输出摘要。网卡匹配时只读取本机相机，均未匹配时检查两份。开发机也可执行 `bash start_physical.sh --validate --local uav1` 指定一份。`--local` 仅限离线检查，不能指定实机身份。此步骤不验证现场链路、设备和雷达实测值。
+- `--validate` 离线检查共享文件及底座配置并输出摘要。网卡匹配时只读本机档案，末段间距在联检时补查。网卡均未匹配时检查两份底座及补偿后的全航线。开发机也可执行 `bash start_physical.sh --validate --local uav1` 指定一份。`--local` 仅限离线检查，不能指定实机身份。此步骤不验证现场链路、设备和雷达实测值。
 - 实机入口先清除继承的 `ROS_HOSTNAME`、`ROS_IPV6` 和旧命名空间，再设置本机的 `ROS_IP` 与 `ROS_MASTER_URI`。例如 2 号机将使用 `http://192.168.50.12:11311`。两个 Master 独立，日常启动无需手工设置环境变量或预开 roscore。
 
-下面的联检会访问真实串口和相机，先拆桨、移除载荷并固定机构。串口打开可能导致设备复位或固件自行初始化。两机都保留 `physical_verified: false`，各自运行以下命令。
+下面的联检会访问真实串口和相机，先拆桨、移除载荷并固定机构。串口打开可能导致设备复位或固件自行初始化。两机的 `mission.yaml` 都保留 `physical_verified: false`，各自运行以下命令。
 
 ```bash
 bash start_physical.sh --prepare
@@ -155,7 +191,7 @@ bash start_physical.sh --prepare
 
 ## 4. 正式运行与返航
 
-完成场地验收、两位飞手确认并具备飞行条件后，才将两机相同的 `team.yaml` 中 `physical_verified` 设为 `true`。不要在任务进行中修改参数。两边各运行一次 `bash start_physical.sh`，也可显式使用 `--start`。
+完成场地验收、两位飞手确认并具备飞行条件后，才将两机相同的 `mission.yaml` 中 `physical_verified` 设为 `true`。不要在任务进行中修改参数。两边各运行一次 `bash start_physical.sh`，也可显式使用 `--start`。
 
 1. 两边重复本机预检和配对。1 号机生成本轮编号，2 号机回传确认。只有正式任务能协商任务编号，诊断模式无法与正式任务配对。
 2. 各自启动本机 pilot，1 号机额外启动 leader。任务先在地面向舵机发送初始化闭合命令并核实回执。确认双方都显示 `MANUAL_OUT` 后，两位飞手分别完成解锁和 OFFBOARD。双机均满足地面、已解锁、OFFBOARD 和控制器 HOVER 条件才发出首个航点。
@@ -173,12 +209,14 @@ bash start_physical.sh --prepare
 | 1 号机 `/leader` | `/dual/step` | 2 号机 pilot |
 | 2 号机 `/uav2/pilot` | `/uav2/progress` | 1 号机 leader |
 
+每机用本机 `servo/servo.yaml` 中的 `position_flu_m` 和目标偏航计算补偿后的机体终点，在本机围栏内检查所有航点。联检 `CHECK` 及放行前的 `PREPARE` 通过原进度消息的 `delivery_xy_m` 传递终点 XY。协调机按两机原点换算到场地坐标，检查两条末段的最小水平间距，缺失或冲突时不放行。分步启动也执行这项检查。
+
 1 号机的 `/uav1/progress` 仅在本机使用。两机的 MAVROS、控制器、定位、图像和舵机接口保留底座本地名称。不额外同步控制服务或整个 ROS 图。参数摘要用于发现配置差异，不提供网络身份认证。
 
 | 提示或场景 | 处理 |
 |---|---|
 | 本机匹配数为零或二 | 用 `ip -4 addr` 对照两台机载电脑的局域网地址，排除误填雷达 IP 或双地址冲突 |
-| 缺少底座档案 | 检查本机 `base_vehicle`、雷达型号、四个底座文件和 `camera/`。相对路径以场地目录为准 |
+| 缺少底座档案 | 检查本机 `base_vehicle`、雷达配置、飞控连接、`control.yaml`、`camera/` 和 `servo/servo.yaml`。相对路径以场地目录为准 |
 | `ACQUIRE` 超时 | 对照 `camera_ready`、`target.reason` 与任务日志。检查飞控位姿与图像时间差、板面高度、外参、内点数及悬停稳定性 |
 | 没有进入 `POSE_REF` | 核对是否在新底座运行，检查 `PAUSED` 和 `HOVER` 的新状态回报、空中状态、目标是否在围栏内以及 `max_carrot_dist`。交接前不得有其他指令源 |
 | `Lost POSE_REF` 或 `Position reference stream interrupted` | 检查 `/uav_ctrl/state`、`/uav_ctrl/ready`、`/uav_ctrl/cmd_pose_ref` 的时间戳与本机日志。控制器持权且定位正常时，断流超过 `min(0.30, pose_timeout)` 秒会保持当前位置。任务中止，飞手核实两机状态并接管，不自动恢复旧参考 |

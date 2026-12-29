@@ -6,6 +6,7 @@
 /.catkin_tools/
 /vehicles/
 /config/local/
+/config/backups/
 *.bag
 *.bag.active
 *.pcd

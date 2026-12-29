@@ -1,19 +1,7 @@
-# 在 config/local/physical/<机号>/vehicle.yaml 或指定场地内填写实测数据。
-# 留空或引用仿真标定时，实机入口会拒绝启动。
-environment: physical
+# 本机起点的实测降落板。硬件统一在 team.yaml 对应的底座机体目录配置。
 board:
-  marker_size_m: null
-  pitch_m: null
-  outer_size_m: null
+  marker_size_m: null        # 小码黑色外边长，米
+  pitch_m: null              # 中心小码到任一外围小码的中心距，米
+  outer_size_m: null         # 外层大码黑色外边长，米，不含白边
   min_side_px: 13
   max_reprojection_px: 3.0
-# 相机设备、内参和安装外参统一引用 team.yaml 中本机 base_vehicle 的 camera/。
-servo:
-  position_flu_m: null        # [x, y, z]，飞控原点到投放口，米
-  channel: null               # 实测通道，0 起算
-  idle_deg: [90, 90, 90]      # 6 路固件填写六个安全角度
-  closed_deg: 90
-  open_deg: 0
-  ack_timeout_s: 1.0
-  port: /dev/ttyUSB0
-  baud: 57600

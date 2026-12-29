@@ -35,7 +35,7 @@ class TestBaseLaunch(unittest.TestCase):
         for system in (1, 2, 42):
             unit = {"target_system_id": system, "fcu_url": "/dev/testFCU:921600"}
             command = communication_args(self.folder, unit)
-            self.assertIn("enable_bridge:=false", command)
+            self.assertEqual(command[:2], ["uav_bringup", "communication.launch"])
             self.assertIn("tgt_system:="+str(system), command)
 
     def test_peripherals_launch_consumes_the_selected_base_profile(self):
@@ -45,15 +45,25 @@ class TestBaseLaunch(unittest.TestCase):
             site = load_site(folder, name)
             unit = folder/name/"vehicle.yaml"
             args = ["roslaunch", "--dump-params", "precision_bringup", "peripherals.launch",
-                    "vehicle_file:="+str(unit), "base_vehicle:="+str(site.base_vehicle(name)),
-                    "port:=/dev/testServo", "baud:=57600"]
+                    "vehicle_file:="+str(unit), "base_vehicle:="+str(site.base_vehicle(name))]
             params = yaml.safe_load(subprocess.check_output(args, text=True, timeout=12))
             camera = site.routes[name].vehicle["camera"]
+            servo = {k[len("/uav_servo_serial/"):]: v for k, v in params.items()
+                     if k.startswith("/uav_servo_serial/")}
+            self.assertEqual(servo, site.routes[name].vehicle["servo"])
             self.assertEqual(params["/precision_vision/base_vehicle"], camera["base_vehicle"])
             self.assertEqual(params["/precision_vision/vehicle_file"], str(unit))
             self.assertIs(params["/precision_vision/standalone"], False)
-            running = {k[len("/uav_cam_node/"):]: v for k, v in params.items()
-                       if k.startswith("/uav_cam_node/")}
+            # --dump-params flattens dictionaries, getParam("/uav_cam_node") preserves them.
+            running = {}
+            for path, value in params.items():
+                if not path.startswith("/uav_cam_node/"):
+                    continue
+                *parents, key = path[len("/uav_cam_node/"):].split("/")
+                node = running
+                for part in parents:
+                    node = node.setdefault(part, {})
+                node[key] = value
             self.assertEqual(running, camera["settings"])
             self.assertEqual(running["calibration_file"], "auto")
             self.assertEqual(running["device_id"], 0 if name == "uav1" else "/dev/testCam")

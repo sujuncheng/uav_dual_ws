@@ -3,6 +3,7 @@ from pathlib import Path
 import subprocess
 import sys
 
+import rospkg
 import yaml
 
 from dual_mission.plan import NAMES
@@ -20,21 +21,28 @@ def read(file):
 def make_profile(folder, base=None):
     create_site(folder)
     team = read(folder/"team.yaml")
+    if base is None:
+        base = Path(rospkg.RosPack().get_path("uav_ctrl")).resolve().parents[1]
     for i, name in enumerate(NAMES, 1):
-        team[name] = dict(base_vehicle=name+"/lio", ip="192.0.2.1%d" % i, fcu_url="/dev/testFCU:921600", target_system_id=i)
+        team[name] = dict(base_vehicle=name+"/lio", ip="192.0.2.1%d" % i)
         directory = folder/name
         unit = read(directory/"vehicle.yaml")
         unit["board"].update(marker_size_m=.07, pitch_m=.2, outer_size_m=.7)
-        unit["servo"].update(position_flu_m=[.08, .0, -.08], port="/dev/testServo", channel=i-1)
         save(directory/"vehicle.yaml", unit)
         lio = directory/"lio"
-        if base:
-            subprocess.run([sys.executable, Path(base)/"scripts/vehicle.py", "init", lio,
-                            "--model", "mid360s"], check=True)
-            mapping = read(lio/"mapping.yaml")
-            mapping["mapping"].update(extrinsic_R=[1, 0, 0, 0, 1, 0, 0, 0, 1], extrinsic_T=[0, 0, 0])
-            mapping["common"]["time_offset_lidar_to_imu"] = 0.
-            save(lio/"mapping.yaml", mapping)
+        subprocess.run([sys.executable, Path(base)/"scripts/vehicle.py", "init", lio,
+                        "--model", "mid360s"], check=True)
+        mapping = read(lio/"mapping.yaml")
+        mapping["mapping"].update(extrinsic_R=[1, 0, 0, 0, 1, 0, 0, 0, 1], extrinsic_T=[0, 0, 0])
+        mapping["common"]["time_offset_lidar_to_imu"] = 0.
+        save(lio/"mapping.yaml", mapping)
+        save(lio/"vehicle.yaml", dict(read(lio/"vehicle.yaml"), fcu_url="/dev/testFCU:921600"))
+        save(lio/"mavros.yaml", dict(read(lio/"mavros.yaml"), target_system_id=20+i))
+        servo = read(lio/"servo/servo.yaml")
+        servo.update(position_flu_m=[.08, .02*(i-1), -.08], port="/dev/testServo",
+                     channel=i-1, baud=57600*i, open_deg=(i-1)*12)
+        save(lio/"servo/servo.yaml", servo)
+        save(lio/"control.yaml", dict(read(lio/"control.yaml"), cruise_speed_xy=.55 + .04*i))
         camera = lio/"camera"
         camera.mkdir(parents=True, exist_ok=True)
         config = read(camera/"camera.yaml") if (camera/"camera.yaml").exists() else {}
@@ -59,6 +67,6 @@ if __name__ == "__main__":
             and Path("/proc/self/uid_map").read_text().split()[2:] == ["1"]):
         raise SystemExit("Requires private physical interface test namespace")
     make_profile(target, sys.argv[2] if len(sys.argv) == 3 else None)
-    config = read(target/"team.yaml")
+    config = read(target/"mission.yaml")
     config["physical_verified"] = True
-    save(target/"team.yaml", config)
+    save(target/"mission.yaml", config)

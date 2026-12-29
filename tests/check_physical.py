@@ -53,6 +53,11 @@ def main(other, run, mode):
             env.update(ROS_MASTER_URI="http://127.0.0.1:11555", ROS_IP="192.0.2.99",
                        ROS_HOSTNAME="invalid.host", ROS_NAMESPACE="/stale", ROS_IPV6="on")
         prefix = [] if name == "uav1" else ["nsenter", "--target", other, "--net", "--"]
+        # Each process must cope with having no copy of the peer's entire hardware profile.
+        peer = "uav2" if name == "uav1" else "uav1"
+        prefix.extend(["unshare", "--mount", "--", "bash", "-ec",
+                       'mount -t tmpfs tmpfs "$1"; shift; exec "$@"',
+                       "bench", str(site.base_vehicle(peer))])
         path = run/(name+"_"+label+".log")
         with path.open("w") as output:
             proc = subprocess.Popen(prefix+list(args), env=env, stdout=output, stderr=subprocess.STDOUT,
@@ -67,7 +72,7 @@ def main(other, run, mode):
 
     def controller(name, label):
         return launch(name, label, "roslaunch", "--wait", "uav_ctrl", "ctrl.launch",
-                      "config_file:="+str(site.folder/name/"control.yaml"), "if_physical:=true",
+                      "config_file:="+str(site.control_file(name)), "if_physical:=true",
                       "sim_auto_start:=false")
 
     def wait_ok(child):
@@ -117,9 +122,9 @@ def main(other, run, mode):
         wait_ok(child)
     print("[mock] independent masters, fresh grounded checks PASS")
     # Exercise diagnostics before verification, and prove flight remains blocked.
-    team = site.folder/"team.yaml"
-    verified = team.read_text()
-    team.write_text(verified.replace("physical_verified: true", "physical_verified: false"))
+    mission = site.folder/"mission.yaml"
+    verified = mission.read_text()
+    mission.write_text(verified.replace("physical_verified: true", "physical_verified: false"))
     refused = launch("uav1", "unverified", *entry, "--pilot", "uav1", folder, "blocked")
     check(refused.wait(timeout=10) != 0, "Unverified pilot accepted")
     check("physical_verified" in (run/"uav1_unverified.log").read_text(), "Wrong refusal reason")
@@ -132,7 +137,7 @@ def main(other, run, mode):
         check("servo (" not in (run/(name+"_uav_servo_serial.log")).read_text(), "Servo output in check")
         check(not set(dict(masters[name].getSystemState()[0])).intersection(
             {"/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_pose_ref", "/uav_ctrl/cmd_vel"}), "Flight output in check")
-    team.write_text(verified)
+    mission.write_text(verified)
     print("[mock] unverified flight rejected, both non-actuating field diagnostics PASS")
     pilots = [launch(n, "pilot", *entry, "--pilot", n, folder, "bench") for n in NAMES]
     time.sleep(3.)
@@ -174,9 +179,9 @@ def main(other, run, mode):
 
 def automatic(site, run, launch, masters):
     entry = ("bash", "start_physical.sh")
-    team = site.folder/"team.yaml"
-    original = team.read_text()
-    team.write_text(original.replace("physical_verified: true", "physical_verified: false"))
+    mission = site.folder/"mission.yaml"
+    original = mission.read_text()
+    mission.write_text(original.replace("physical_verified: true", "physical_verified: false"))
     for name in NAMES:
         check(launch(name, "ip", *entry, "--network").wait(10) == 0, "Network identity failed")
         env = (run/(name+"_ip.log")).read_text()
@@ -225,7 +230,7 @@ def automatic(site, run, launch, masters):
                 raise RuntimeError("Owned roscore still running after "+label)
         if label == "prepare":
             print("[mock] unattended paired field diagnostics, no actuator writes, clean shutdown PASS")
-            team.write_text(original)
+            mission.write_text(original)
     path, = Path("logs/physical_leader").glob("*/events.jsonl")
     for name in NAMES:
         check((Path("logs/physical_"+name)/path.parent.name).is_dir(), "Different pilot session")
@@ -242,7 +247,7 @@ def verify_result(site, path, run, controllers=None):
     check(not any(s.startswith(("ARM_", "OFFBOARD_", "SYNC_")) for s in begins), "SITL stages observed")
     for name in NAMES:
         servo = (run/(name+"_uav_servo_serial.log")).read_text().splitlines()
-        opened = "(0, 90, 90)" if name == "uav1" else "(90, 0, 90)"
+        opened = "(0, 90, 90)" if name == "uav1" else "(90, 12, 90)"
         check([s for s in servo if s.startswith("servo ")] == ["servo (90, 90, 90)", "servo "+opened,
                                                                "servo (90, 90, 90)"], "Wrong local servo sequence")
         if controllers:
@@ -253,6 +258,9 @@ def verify_result(site, path, run, controllers=None):
                         if (p.parent/"pilot.log").exists()]
         log = fcu_log.read_text().splitlines()
         land = [tuple(map(float, s.split()[2:])) for s in log if s.startswith("land request")]
+        target = site.routes[name].outbound[-1]
+        check(len(land) == 2 and abs(land[0][0]-target[0]) < .075 and abs(land[0][1]-target[1]) < .075,
+              "Missed the compensated delivery waypoint")
         check(len(land) == 2 and abs(land[1][0]-(.14 if name == "uav1" else -.14)) < .04
               and abs(land[1][1]+.06) < .04, "Did not land on fixed bench target")
         check(abs(land[1][2]-site.landing["handoff_height_m"]) <= .05 and

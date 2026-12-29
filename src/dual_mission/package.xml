@@ -32,6 +32,7 @@
   <exec_depend>cv_bridge</exec_depend>
   <exec_depend>uav_ctrl</exec_depend>
   <exec_depend>uav_client</exec_depend>
+  <exec_depend>uav_servo</exec_depend>
   <depend>precision_vision</depend>
   <depend>precision_bringup</depend>
   <depend>precision_mission</depend>

@@ -32,20 +32,16 @@ def base_workspace():
 
 def make_lio_profile(site, name, base, out):
     """Stage a per-run copy without editing the original calibration."""
-    unit = site.team[name]
     profile = site.base_vehicle(name)
     out.mkdir()
     for file in ("vehicle.yaml", "lidar.json", "mapping.yaml", "mavros.yaml"):
         if not (profile/file).is_file():
             raise ValueError("缺少底座机体档案 %s，请检查 team.yaml 的 %s.base_vehicle" % (profile/file, name))
         shutil.copyfile(profile/file, out/file)
-    # Keep the archived profile consistent with the explicit ROS launch arguments below.
-    for file in ("vehicle.yaml", "mavros.yaml"):
-        params = load_yaml(out/file)
-        params["fcu_url"] = unit["fcu_url"]
-        if file == "mavros.yaml":
-            params["target_system_id"] = unit["target_system_id"]
-        (out/file).write_text(yaml.safe_dump(params, sort_keys=False))
+    # Keep all calibrated files byte-for-byte identical to the source.
+    from uav_bringup.profile import flight_connection
+    if flight_connection(load_yaml(out/"vehicle.yaml"), load_yaml(out/"mavros.yaml")) != site.connections[name]:
+        raise ValueError("复制期间飞控档案发生变化，请重新检查底座")
     subprocess.run([sys.executable, base/"scripts/vehicle.py", "lio", out], check=True, timeout=10)
     return out
 
@@ -60,7 +56,7 @@ def master_port(ip):
 
 def communication_args(profile, unit):
     # node.launch applies private <param> values after <rosparam>. A YAML ID alone is ineffective.
-    args = ["px4_realsense_bridge", "bridge_mavros.launch", "enable_bridge:=false",
+    args = ["uav_bringup", "communication.launch",
             "fcu_url:="+unit["fcu_url"], "tgt_system:="+str(unit["target_system_id"]),
             "mavros_config:="+str(profile/"mavros.yaml")]
     result = subprocess.run(["roslaunch", "--dump-params", *args], stdout=subprocess.PIPE,
@@ -76,10 +72,10 @@ class Deployment:
     def __init__(self, site, name):
         self.site, self.name = site, name
         self.peer = "uav2" if name == "uav1" else "uav1"
-        self.unit = site.team[name]
+        self.unit = site.connections[name]
         self.timeout = site.cfg["startup_timeout_s"]
         self.base = base_workspace()
-        self.control = site.folder/name/"control.yaml"
+        self.control = site.control_file(name)
         self.log = Path(tempfile.mkdtemp(prefix="deploy_"+name+"_", dir="logs")).resolve()
         self.processes = {}
         self.master = self.controller = self.platform_lock = None
@@ -131,13 +127,13 @@ class Deployment:
             raise RuntimeError("检查失败 "+key)
 
     def master_ready(self):
-        if not master_port(self.unit["ip"]):
+        if not master_port(self.site.team[self.name]["ip"]):
             return False
         self.master = local_master(self.site, self.name)
         return self.master.hasParam("/run_id")
 
     def start_master(self):
-        if not master_port(self.unit["ip"]):
+        if not master_port(self.site.team[self.name]["ip"]):
             self.launch("roscore", ["roscore", "-p", "11311"])
         self.wait("本机独立 ROS Master", self.master_ready, 15)
         for node in ("/mavros", "/uav_ctrl_node", "/uav_cam_node", "/uav_servo_serial",

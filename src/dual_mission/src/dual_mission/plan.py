@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 
-from precision_mission.config import check_view, fields, integer, load_precision, load_vehicle, vector
+from precision_mission.config import check_view, fields, load_precision, load_vehicle, vector
 from precision_mission.guard import check_reference_limits
 from precision_vision.model import load_yaml, number
 from uav_client import validate_mission
@@ -55,17 +55,9 @@ def peripherals(entry, vehicle):
     vehicle["camera"]["position_flu_m"] = list(camera)
     servo = entry["servo"]
     fields(servo, "position_flu_m channel idle_deg closed_deg open_deg ack_timeout_s", "servo")
-    vector(servo["position_flu_m"], "servo.position_flu_m", 3, 2.)
-    idle = servo["idle_deg"]
-    if not isinstance(idle, list) or len(idle) not in (3, 6):
-        raise ValueError("Expected three or six servo angles")
-    for angle in idle + [servo["closed_deg"], servo["open_deg"]]:
-        integer(angle, "servo angle", 0, 180)
-    integer(servo["channel"], "servo.channel", 0, len(idle)-1)
-    if servo["closed_deg"] == servo["open_deg"]:
-        raise ValueError("The open and closed angles must differ")
-    number(servo["ack_timeout_s"], "ack_timeout_s", .1, 5.)
     vehicle["servo"].update(servo)
+    from uav_servo.configuration import validate_servo
+    validate_servo(vehicle["servo"], simulated=True)
 
 
 def make_route(name, entry, vehicle, fence):
@@ -83,38 +75,63 @@ def make_route(name, entry, vehicle, fence):
         raise ValueError("Each waypoint requires yaw_deg to retrace the same heading")
     # Only compensate the outlet once. The exact compensated point is also the return takeoff.
     x, y, z, yaw = target
-    dx, dy = vehicle["servo"]["position_flu_m"][:2]
-    theta = math.radians(yaw)
-    points.append((x - dx*math.cos(theta) + dy*math.sin(theta),
-                   y - dx*math.sin(theta) - dy*math.cos(theta), z, yaw))
-    if not fence["enable"]:
+    if "servo" in vehicle:
+        dx, dy = vehicle["servo"]["position_flu_m"][:2]
+        theta = math.radians(yaw)
+        points.append((x - dx*math.cos(theta) + dy*math.sin(theta),
+                       y - dx*math.sin(theta) - dy*math.cos(theta), z, yaw))
+    else:
+        # A peer's real endpoint is received from that aircraft before manual takeoff.
+        if fence is not None or vehicle["environment"] != "physical":
+            raise ValueError("Missing local servo calibration")
+        points.append(target)
+    if fence is not None and not fence["enable"]:
         raise ValueError("Controller fence must be enabled")
     for p in points:
-        if not all(fence[k+"_min"] <= v <= fence[k+"_max"] for k, v in zip("xyz", p)):
+        if fence is not None and not all(fence[k+"_min"] <= v <= fence[k+"_max"] for k, v in zip("xyz", p)):
             raise ValueError(name + " waypoint outside controller fence")
         if p[2] < 0.7 or abs(p[3]) > 360:
             raise ValueError("Expected a cruise height >= 0.7 m and a finite yaw +/-360 deg")
     return Route(origin, tuple(target), tuple(points), vehicle)
 
 
-def check_separation(routes, radius, minimum):
+def check_delivery(routes, endpoints, minimum):
+    """Check both final legs from the XY coordinates computed by their owning pilots."""
+    legs = []
+    for name in NAMES:
+        route, xy = routes[name], endpoints[name]
+        if (len(xy) != 2 or not all(math.isfinite(v) for v in xy)
+                or distance(xy, route.target) > math.hypot(2., 2.) + 1e-8):
+            raise ValueError("Invalid compensated endpoint from " + name)
+        if "servo" in route.vehicle and distance(xy, route.outbound[-1]) > 1e-8:
+            raise ValueError("Compensated endpoint differs from local airframe " + name)
+        legs.extend((route.field(route.outbound[-2]), route.field(xy)))
+    if segment_distance(*legs) < minimum:
+        raise ValueError("Unsafe horizontal separation at delivery leg")
+
+
+def check_separation(routes, radius, minimum, *, defer_delivery=False):
     a, b = (routes[n] for n in NAMES)
     count = len(a.outbound)
     if count != len(b.outbound):
         raise ValueError("Both pilots need the same number of waypoint barriers")
     if distance(a.origin, b.origin) < minimum + 2*radius:
         raise ValueError("Insufficient separation between visual landing areas")
-    for i in range(1, count):
+    for i in range(1, count-1):
         leg = [r.field(r.outbound[j]) for r in (a, b) for j in (i-1, i)]
         if segment_distance(*leg) < minimum:
             raise ValueError("Unsafe horizontal separation at leg %d" % i)
+    if not defer_delivery:
+        check_delivery(routes, {name: routes[name].outbound[-1][:2] for name in NAMES}, minimum)
 
 
-def mission_settings(mission_file):
+def mission_settings(mission_file, *, physical=False):
     cfg = load_yaml(mission_file)
     fields(cfg, "uav1 uav2 hold_s post_disarm_delay_s relaunch_delay_s open_s ground_xy_m "
            "min_separation_m startup_timeout_s waypoint_timeout_s landing_timeout_s "
-           "heartbeat_timeout_s", "mission")
+           "heartbeat_timeout_s" + (" physical_verified" if physical else ""), "mission")
+    if physical and type(cfg["physical_verified"]) is not bool:
+        raise ValueError("mission.yaml physical_verified must be a YAML boolean")
     for key in ("startup_timeout_s", "waypoint_timeout_s", "landing_timeout_s"):
         number(cfg[key], key, 5, 600)
     for key in ("hold_s", "post_disarm_delay_s"):

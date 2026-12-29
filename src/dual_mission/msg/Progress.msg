@@ -12,3 +12,5 @@ time goal_stamp
 time arm_at
 geometry_msgs/Point local_position
 bool pose_valid
+# CHECK / physical PREPARE only. Local map X,Y after compensating this aircraft’s outlet.
+float64[] delivery_xy_m

@@ -32,12 +32,13 @@ def vector(data, name, count, limit):
 
 def load_vehicle(path, environment, *, base_vehicle=None, peer=False):
     data = load_yaml(path)
-    if environment not in ("physical", "sim") or data.get("environment") != environment:
+    if environment == "physical":
+        fields(data, "board", str(path)+"（实机硬件请在 base_vehicle 中设置）")
+        data["environment"] = environment
+    elif environment == "sim" and data.get("environment") == "sim":
+        fields(data, "environment board servo camera simulation", "simulated vehicle")
+    else:
         raise ValueError("Vehicle environment does not match requested platform")
-    if environment == "physical" and "camera" in data:
-        raise ValueError("Remove legacy camera: from %s. Use team.yaml base_vehicle/camera instead." % path)
-    fields(data, "environment board servo" + (" camera simulation" if environment == "sim" else ""),
-           "vehicle")
     Board(**data["board"])
     if environment == "sim":
         camera = data["camera"]
@@ -49,36 +50,25 @@ def load_vehicle(path, environment, *, base_vehicle=None, peer=False):
         number(camera["fps"], "camera fps", 5, 120)
         calibration = (Path(path).resolve().parent / Path(camera["calibration_file"]).expanduser()).resolve()
         camera["calibration_file"] = str(calibration)
+        from uav_servo.configuration import validate_servo
+        validate_servo(data["servo"], simulated=True)
         model = Camera.from_yaml(calibration)
         raw = load_yaml(calibration)
         for name, count in [("rectification_matrix", 9), ("projection_matrix", 12)]:
             vector(raw[name]["data"], name, count, 1e7)
     elif peer:
         # The other computer independently resolves its own local base profile.
-        camera = None
+        return data
     else:
         if not base_vehicle:
             raise ValueError("Physical camera requires a base_vehicle directory")
+        from uav_servo.configuration import load_servo_config
         camera = data["camera"] = base_camera(base_vehicle)
+        data["servo"] = load_servo_config(base_vehicle)
     if camera:
         vector(camera["position_flu_m"], "camera position_flu_m", 3, 2)
         if camera_rotation(camera)[2, 2] > -0.65:
             raise ValueError("Camera does not look down")
-    servo = data["servo"]
-    fields(servo, "position_flu_m channel idle_deg closed_deg open_deg ack_timeout_s port baud", "servo")
-    vector(servo["position_flu_m"], "servo position_flu_m", 3, 2)
-    idle = servo["idle_deg"]
-    if not isinstance(idle, list) or len(idle) not in (3, 6):
-        raise ValueError("The uav_servo firmware requires exactly 3 or 6 idle_deg angles")
-    integer(servo["channel"], "channel", 0, len(idle) - 1)
-    for angle in idle + [servo["open_deg"], servo["closed_deg"]]:
-        integer(angle, "servo angle", 0, 180)
-    if servo["closed_deg"] == servo["open_deg"]:
-        raise ValueError("The open and closed positions must differ")
-    number(servo["ack_timeout_s"], "ack_timeout_s", 0.1, 5)
-    integer(servo["baud"], "baud", 1200, 2000000)
-    if not isinstance(servo["port"], str) or not servo["port"].strip():
-        raise ValueError("Invalid servo port")
     if environment == "sim":
         sim = data["simulation"]
         fields(sim, "pad_xy_m pad_yaw_deg", "simulation")
@@ -86,8 +76,6 @@ def load_vehicle(path, environment, *, base_vehicle=None, peer=False):
         number(sim["pad_yaw_deg"], "pad_yaw_deg", -360, 360)
         if np.any(model.d):
             raise ValueError("Simulated pinhole camera requires zero distortion")
-    elif servo["port"] == "simulated":
-        raise ValueError("Do not use the simulated vehicle on real hardware")
     return data
 
 

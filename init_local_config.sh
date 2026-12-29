@@ -2,7 +2,7 @@
 # Usable immediately after clone, before Catkin or a ROS master.
 set -eo pipefail
 cd "$(dirname "${BASH_SOURCE[0]}")"
-if (( $# == 0 )); then
+if (( $# == 0 )) || [[ "$1" == --migrate ]]; then
     # Do not relocate an existing field profile while a launch is using it.
     mkdir -p logs
     exec 8>logs/build.lock

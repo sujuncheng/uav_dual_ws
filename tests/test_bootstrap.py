@@ -96,20 +96,21 @@ class TestManagedDeployment(unittest.TestCase):
         profile = self.folder/team["uav2"]["base_vehicle"]
         profile.parent.mkdir(parents=True)
         (self.folder/"uav2/lio").rename(profile)
-        for file in ("mapping.yaml", "vehicle.yaml", "mavros.yaml", "lidar.json"):
-            (profile/file).write_text('{"target_system_id": 1, "key": true}')
+        save(profile/"mavros.yaml", {"target_system_id": 42, "key": True})
         out = self.root/"out"
         with patch("dual_mission.deployment.subprocess.run") as validator:
             make_lio_profile(load_site(self.folder), "uav2", self.root, out)
             self.assertEqual(validator.call_args.args[0][-2:], ["lio", out])
-        self.assertEqual(read(out/"mavros.yaml")["target_system_id"], 2)
-        self.assertEqual(read(out/"vehicle.yaml")["fcu_url"], team["uav2"]["fcu_url"])
-        self.assertEqual(read(profile/"mavros.yaml"), {"target_system_id": 1, "key": True})
-        self.assertEqual((profile/"mapping.yaml").read_bytes(), (out/"mapping.yaml").read_bytes())
+        self.assertEqual(read(out/"mavros.yaml")["target_system_id"], 42)
+        self.assertEqual(read(out/"vehicle.yaml")["fcu_url"], "/dev/testFCU:921600")
+        for file in ("vehicle.yaml", "mapping.yaml", "mavros.yaml", "lidar.json"):
+            self.assertEqual((profile/file).read_bytes(), (out/file).read_bytes())
 
     def test_missing_base_measurements_fail_closed(self):
+        site = load_site(self.folder)
+        (site.base_vehicle("uav1")/"mapping.yaml").unlink()
         with self.assertRaisesRegex(ValueError, "uav1.base_vehicle"):
-            make_lio_profile(load_site(self.folder), "uav1", self.root, self.root/"out")
+            make_lio_profile(site, "uav1", self.root, self.root/"out")
 
     def test_failed_ground_evidence_keeps_controller_mavros_and_master(self):
         app = Deployment.__new__(Deployment)

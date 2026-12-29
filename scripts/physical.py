@@ -27,7 +27,7 @@ def parse():
     parser.add_argument("folder", nargs="?", type=Path,
                         help="场地目录，默认 config/local/physical，兼容旧 vehicles/field")
     parser.add_argument("run", nargs="?", help="仅 --pilot 和 --leader 需要的相同批次名")
-    parser.add_argument("--local", choices=NAMES, help="仅供 --validate，离线只核查指定机号的相机档案")
+    parser.add_argument("--local", choices=NAMES, help="仅供 --validate，离线只读取指定机号的底座档案")
     parser.add_argument("--session-file", type=Path, help=argparse.SUPPRESS)
     parser.add_argument("--expected-profile", help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -52,7 +52,7 @@ def start_controller(site, name, master):
     rospy.init_node("dual_controller_check", anonymous=True)
     check_idle(controller_only=True)
     rospy.signal_shutdown("Ground checks complete")
-    os.execvp("bash", ["bash", "scripts/physical_controller.sh", str(site.folder/name/"control.yaml")])
+    os.execvp("bash", ["bash", "scripts/physical_controller.sh", str(site.control_file(name))])
 
 
 def main():
@@ -84,10 +84,16 @@ def main():
         if camera:
             print("[camera] %s %s  %s + %s  id=%s" % (aircraft, camera["calibration_file"],
                   camera["image_topic"], camera["info_topic"], camera["digest"]))
-    print("[physical] profile=%s verified=%s" % (site.digest, site.team["physical_verified"]))
+            link = site.connections[aircraft]
+            print("[base] %s fcu=%s system=%d servo=%s channel=%d control=%s" %
+                  (aircraft, link["fcu_url"], link["target_system_id"], route.vehicle["servo"]["port"],
+                   route.vehicle["servo"]["channel"], site.control_file(aircraft)))
+    print("[physical] profile=%s verified=%s" % (site.digest, site.cfg["physical_verified"]))
     if args.expected_profile and (name is None or args.expected_profile != site.fingerprint(name)):
         raise RuntimeError("启动期间配置发生变化，请重新检查两机参数")
     if args.mode == "validate":
+        if name:
+            print("[physical] 仅核对本机底座。对机围栏和投放补偿后的末段间距将在两机联检时核对。")
         print("离线任务配置检查通过。未连接 ROS，未核实设备或授权飞行。")
         return 0
     if args.mode in ("start", "prepare"):

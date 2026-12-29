@@ -60,20 +60,20 @@ class Vision:
         if path:
             data = load_yaml(path)
             self.detector = Detector(Board(**data["board"]))
-            if data["environment"] == "physical":
-                vehicle = rospy.get_param("~base_vehicle", "")
-                if not vehicle or "camera" in data:
-                    raise ValueError("Physical vision requires only base_vehicle for camera settings")
+            vehicle = rospy.get_param("~base_vehicle", "")
+            if vehicle:
+                if set(data) != {"board"}:
+                    raise ValueError("实机 vehicle.yaml 只允许 board，请核对底座档案和迁移状态")
                 camera = base_camera(vehicle)
                 image_topic, info_topic = camera["image_topic"], camera["info_topic"]
                 self.expected = camera["intrinsics"]
                 rospy.set_param("~camera_digest", camera["digest"])
-            elif data["environment"] == "sim":
+            elif data.get("environment") == "sim":
                 camera = data["camera"]
                 calibration = Path(camera["calibration_file"]).expanduser()
                 self.expected = Camera.from_yaml(Path(path).parent / calibration)
             else:
-                raise ValueError("Unexpected vision environment")
+                raise ValueError("实机视觉需要指定 base_vehicle，仿真需要完整的 sim 配置")
             self.frame = camera["frame_id"]
             self.metric = True
         else:

@@ -14,11 +14,11 @@ from precision_mission.link import StopMission
 from rospy import Time
 
 from bench_profile import make_profile, read, save
-from dual_mission.barrier import Barrier
+from dual_mission.barrier import Abort, Barrier
 from dual_mission.manual import PhysicalAircraft
 from dual_mission.msg import Progress
 from dual_mission.network import EXPORTS, local_master
-from dual_mission.plan import NAMES, stages
+from dual_mission.plan import NAMES, check_delivery, stages
 from dual_mission.site import create_site, load_site
 
 
@@ -48,12 +48,12 @@ class TestSite(unittest.TestCase):
             load_site(empty)
         with self.assertRaisesRegex(ValueError, "physical_verified"):
             load_site(self.folder).authorize("round1")
-        self.change("team.yaml", "physical_verified", "true")
+        self.change("mission.yaml", "physical_verified", "true")
         with self.assertRaisesRegex(ValueError, "boolean"):
             load_site(self.folder)
 
     def test_distinct_hardware_and_stable_config_id(self):
-        self.change("team.yaml", "physical_verified", True)
+        self.change("mission.yaml", "physical_verified", True)
         site = load_site(self.folder)
         self.assertEqual(site.master("uav1"), "http://192.0.2.11:11311")
         self.assertEqual([r.vehicle["servo"]["channel"] for r in site.routes.values()], [0, 1])
@@ -69,7 +69,7 @@ class TestSite(unittest.TestCase):
         self.assertNotEqual(updated.fingerprint("uav2"), site.fingerprint("uav2"))
         self.assertEqual(updated.fingerprint("uav1"), site.fingerprint("uav1"))
 
-    def test_only_local_camera_is_needed_on_each_host(self):
+    def test_only_local_hardware_is_needed_on_each_host(self):
         team_digest = load_site(self.folder).digest
         (self.folder/"uav2/lio").rename(self.folder/"uav2/off-board")
         with patch("dual_mission.bootstrap.local_addresses", return_value={"192.0.2.11"}):
@@ -78,10 +78,67 @@ class TestSite(unittest.TestCase):
         self.assertEqual(site.digest, team_digest)
         self.assertNotIn("camera", site.routes["uav2"].vehicle)
         self.assertEqual(site.routes["uav1"].vehicle["camera"]["image_topic"], "/down1/raw")
-        with self.assertRaises(FileNotFoundError):
+        self.assertNotIn("servo", site.routes["uav2"].vehicle)
+        self.assertEqual(set(site.controls), {"uav1"})
+        self.assertEqual(set(site.connections), {"uav1"})
+        with self.assertRaisesRegex(ValueError, "uav2.base_vehicle"):
             load_site(self.folder, "uav2")
         with patch("dual_mission.bootstrap.local_addresses", return_value=set()):
             self.assertIsNone(validation_vehicle(self.folder))
+
+    def test_hardware_changes_are_local_and_an_old_controller_cannot_override(self):
+        first = load_site(self.folder)
+        self.assertEqual(first.connections["uav2"]["target_system_id"], 22)
+        self.assertEqual(first.routes["uav2"].vehicle["servo"]["open_deg"], 12)
+        for file, key, new in (("servo/servo.yaml", "closed_deg", 81),
+                               ("control.yaml", "cruise_speed_xy", .47),
+                               ("mavros.yaml", "target_system_id", 5),
+                               ("vehicle.yaml", "fcu_url", "/dev/ttyUSB8:115200"),
+                               ("mapping.yaml", "common.time_offset_lidar_to_imu", .005)):
+            self.change("uav1/lio/"+file, key, new)
+            updated = load_site(self.folder)
+            self.assertEqual(first.digest, updated.digest)
+            self.assertNotEqual(first.fingerprint("uav1"), updated.fingerprint("uav1"))
+            self.assertEqual(first.fingerprint("uav2"), updated.fingerprint("uav2"))
+            first = updated
+        self.assertEqual(first.controls["uav1"]["cruise_speed_xy"], .47)
+        self.assertEqual(first.routes["uav1"].vehicle["servo"]["closed_deg"], 81)
+        self.assertEqual(first.connections["uav1"]["fcu_url"], "/dev/ttyUSB8:115200")
+        save(self.folder/"uav1/control.yaml", {})
+        with self.assertRaisesRegex(ValueError, "--migrate"):
+            load_site(self.folder, "uav1")
+
+    def test_missing_hardware_never_uses_another_airframe(self):
+        for key in ("servo/servo.yaml", "control.yaml", "vehicle.yaml", "mavros.yaml"):
+            path = self.folder/"uav2/lio"/key
+            saved = path.read_bytes()
+            path.unlink()
+            self.assertEqual(set(load_site(self.folder, "uav1").connections), {"uav1"})
+            with self.assertRaises((ValueError, OSError)):
+                load_site(self.folder, "uav2")
+            path.write_bytes(saved)
+
+    def test_delivery_is_checked_after_compensation_including_split_flight(self):
+        # Nominal endpoints are well separated. The measured outlets bring the last legs together.
+        self.change("uav1/lio/servo/servo.yaml", "position_flu_m", [0., 1.6, 0.])
+        self.change("uav2/lio/servo/servo.yaml", "position_flu_m", [0., -1.6, 0.])
+        with self.assertRaisesRegex(ValueError, "delivery leg"):
+            load_site(self.folder)
+        one, two = (load_site(self.folder, n) for n in NAMES)
+        endpoints = {"uav1": one.routes["uav1"].outbound[-1][:2],
+                     "uav2": two.routes["uav2"].outbound[-1][:2]}
+        for xy in ([], [float("nan"), 2.], [0., 200.], endpoints["uav2"]):
+            with self.assertRaises(ValueError):
+                check_delivery(one.routes, dict(endpoints, uav2=xy), one.cfg["min_separation_m"])
+        gate = Barrier(one.cfg, one.routes, "run", 1., 10.)
+        for name in NAMES:
+            packet = Progress(vehicle=name, run_id="run", stage="PREPARE", ready=True, pose_valid=True,
+                              delivery_xy_m=endpoints[name])
+            packet.header.stamp = Time.from_sec(1.)
+            gate.accept(name, packet, 1., 10.)
+        with self.assertRaisesRegex(Abort, "delivery leg"):
+            gate.update(1., 10.)
+        self.assertEqual(gate.stage, "PREPARE")
 
     def test_calibration_override_and_mount_convention(self):
         cam = self.folder/"uav1/lio/camera"
@@ -135,11 +192,11 @@ class TestSite(unittest.TestCase):
             ("team.yaml", "uav2.ip", "192.0.2.11"),
             ("team.yaml", "uav2.fcu_url", "udp://:14541@127.0.0.1:14581"),
             ("team.yaml", "uav1.ip", "127.0.0.1"),
-            ("uav1/control.yaml", "use_ext_odom", False),
-            ("uav1/control.yaml", "sim_auto_start", True),
-            ("uav2/control.yaml", "geofence.x_max", 1.0),
-            ("uav1/control.yaml", "pose_timeout", 0.),
-            ("uav1/control.yaml", "max_carrot_dist", -.1),
+            ("uav1/lio/control.yaml", "use_ext_odom", False),
+            ("uav1/lio/control.yaml", "sim_auto_start", True),
+            ("uav2/lio/control.yaml", "geofence.x_max", 1.0),
+            ("uav1/lio/control.yaml", "pose_timeout", 0.),
+            ("uav1/lio/control.yaml", "max_carrot_dist", -.1),
             ("uav2/lio/camera/intrinsics.yaml", "camera_name", "simulated_camera"),
             ("uav1/vehicle.yaml", "environment", "sim"),
             ("uav2/vehicle.yaml", "camera", {"calibration_file": "camera.yaml"}),
@@ -149,7 +206,12 @@ class TestSite(unittest.TestCase):
             ("uav2/lio/camera/camera.yaml", "calibration_file", ""),
             ("uav2/lio/camera/extrinsics.yaml", "mount_xyz_q", []),
             ("uav2/lio/camera/extrinsics.yaml", "mount_xyz_q", [0, 0, 0, 0, 0, 0, 1]),
-            ("uav2/vehicle.yaml", "servo.port", "/dev/testFCU"),
+            ("uav2/lio/servo/servo.yaml", "port", "/dev/testFCU"),
+            ("uav2/lio/vehicle.yaml", "fcu_url", "udp://:14541@127.0.0.1:14581"),
+            ("uav2/lio/mavros.yaml", "target_system_id", False),
+            ("uav2/lio/servo/servo.yaml", "channel", None),
+            ("uav2/vehicle.yaml", "servo", {"port": "/dev/testServo"}),
+            ("team.yaml", "physical_verified", True),
             ("mission.yaml", "uav2.origin_xy_m", [0., 1.49]),
             ("mission.yaml", "uav1.camera_position_flu_m", [0, 0, 0]),
             ("precision.yaml", "drop.enabled", False),

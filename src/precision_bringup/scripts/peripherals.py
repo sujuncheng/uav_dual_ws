@@ -21,7 +21,7 @@ def main():
     args = parser.parse_args()
     vehicle = load_vehicle(args.vehicle, "physical", base_vehicle=args.base_vehicle)
     load_precision(args.precision, vehicle)
-    cam, servo = vehicle["camera"], vehicle["servo"]
+    cam = vehicle["camera"]
     packages = rospkg.RosPack()
     for package in ("uav_cam", "uav_servo", "rosserial_python", "precision_vision"):
         try:
@@ -40,8 +40,7 @@ def main():
         if pubs.get(topic):
             raise SystemExit("Already running: " + topic)
     settings = dict(vehicle_file=str(Path(args.vehicle).resolve()),
-                    base_vehicle=cam["base_vehicle"],
-                    port=servo["port"], baud=servo["baud"])
+                    base_vehicle=cam["base_vehicle"])
     os.execvp("roslaunch", ["roslaunch", "--wait", "precision_bringup", "peripherals.launch"]
               + ["%s:=%s" % (k, v) for k, v in settings.items()])
 

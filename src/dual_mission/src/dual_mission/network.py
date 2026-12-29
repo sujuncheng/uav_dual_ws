@@ -12,6 +12,7 @@ import rosgraph
 import rospy
 
 from .msg import Progress, Step
+from .plan import check_delivery
 
 
 def local_master(site, name):
@@ -85,6 +86,7 @@ def check_pair(site, timeout=45., negotiate=False):
     msg = kind(run_id=prefix+token, stage="CHECK")
     if caller == "/uav2/pilot":
         msg.vehicle = "uav2"
+        msg.delivery_xy_m = site.routes["uav2"].outbound[-1][:2]
     pub = rospy.Publisher(outbound, kind, queue_size=1, tcp_nodelay=True)
     inbox = SimpleQueue()
     def receive(packet):
@@ -112,6 +114,11 @@ def check_pair(site, timeout=45., negotiate=False):
                             msg.run_id = prefix+token
                         if packet.run_id != msg.run_id:
                             raise RuntimeError("对机配置、检查模式或批次不一致")
+                        if caller == "/leader":
+                            if packet.vehicle != "uav2":
+                                raise RuntimeError("Wrong aircraft in peer check")
+                            check_delivery(site.routes, {"uav1": site.routes["uav1"].outbound[-1][:2],
+                                                        "uav2": packet.delivery_xy_m}, site.cfg["min_separation_m"])
                         age = received-packet.header.stamp.to_sec()
                         if not -.05 <= age <= .20 or (previous and packet.header.stamp <= previous):
                             raise RuntimeError("Stale or nonmonotonic peer clock. Verify time sync and LAN delay")
