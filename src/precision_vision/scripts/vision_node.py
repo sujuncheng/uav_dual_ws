@@ -161,7 +161,7 @@ class Vision:
             result, outlines = None, {}
             if self.enabled:
                 result = self.detector.detect(mono(pixels, image.encoding), camera,
-                                              allow_satellite=False, outlines=outlines)
+                                              allow_satellite=camera is not None, outlines=outlines)
                 if self.enabled:
                     self.report(header, result, outlines)
             self.preview(image, pixels, camera, result, outlines)

@@ -120,11 +120,20 @@ class Detector:
         if outlines is not None:
             outlines.update(markers)
         if len(markers) < 2 and 2 not in markers and 524 not in markers:
-            if (allow_satellite and camera and markers and
-                    _side(next(iter(markers.values()))) >= 40):
+            if allow_satellite and camera and markers:
+                # The configured min_side_px already applies. Extrapolate using the
+                # printed layout, never substitute the centre of a side marker.
                 return self.fit(markers, (w, h), camera, auxiliary=True)
             return Detection("no_center", tuple(sorted(markers)))
-        return self.fit(markers, (w, h), camera)
+        result = self.fit(markers, (w, h), camera)
+        if camera and result.reason in ("pnp_failed", "geometry_error"):
+            # A valid image-plane fit can still give a bearing. This observation
+            # carries neither a metric pose nor corners for a landing lock.
+            raw = self.fit(markers, (w, h), None)
+            if raw.pixel is not None:
+                delta = tuple(np.asarray(raw.pixel) - camera.k[:2, 2])
+                return Detection("pixels_only", raw.ids, raw.pixel, delta, rms=raw.rms)
+        return result
 
     def fit(self, markers, size, camera, auxiliary=False):
         keys = tuple(sorted(markers))
@@ -167,5 +176,5 @@ class Detector:
         if not (-margin <= pixel[0] < w+margin and -margin <= pixel[1] < h+margin):
             return Detection("center_outside", keys)
         reason = "single_satellite" if auxiliary else ("ok" if camera else "pixels_only")
-        return Detection(reason, keys,
-                         tuple(map(float, pixel)), tuple(map(float, pixel - origin)), point, rms)
+        return Detection(reason, keys, tuple(map(float, pixel)), tuple(map(float, pixel - origin)),
+                         None if auxiliary else point, rms)

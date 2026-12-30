@@ -97,7 +97,8 @@ def load_precision(path, vehicle):
     # Old physical profiles used a velocity PI loop and held their existing heading.
     for old in ("loss_timeout_s", "kp_xy", "ki_xy", "damping_xy"):
         landing.pop(old, None)
-    defaults = dict(sample_window_s=3., min_sample_span_s=.35, max_sample_gap_s=.35, max_scatter_m=.045,
+    defaults = dict(coarse_timeout_s=12., coarse_speed_mps=.15, coarse_tolerance_m=.10,
+                    sample_window_s=3., min_sample_span_s=.35, max_sample_gap_s=.35, max_scatter_m=.045,
                     max_pose_skew_s=.055, align_yaw=False, yaw_offset_deg=0.,
                     max_yaw_scatter_deg=5., max_yaw_rate_deg_s=15., yaw_tolerance_deg=5.,
                     max_pose_step_m=.10, max_yaw_step_deg=12., max_tilt_deg=10.,
@@ -118,12 +119,14 @@ def load_precision(path, vehicle):
         number(landing[name], name, .01, .5)
     integer(landing["stable_poses"], "stable_poses", 2, 100)
     number(landing["pad_z_m"], "pad_z_m")
-    for name in ("acquire_timeout_s", "tracking_timeout_s", "stable_s"):
+    for name in ("coarse_timeout_s", "acquire_timeout_s", "tracking_timeout_s", "stable_s"):
         number(landing[name], name, 0.05, 600)
     for name in ("handoff_height_m", "max_radius_m", "max_plane_error_m"):
         number(landing[name], name, 0.01, 10)
     number(landing["max_age_s"], "max_age_s", 0.03, 0.4)
     number(landing["max_xy_mps"], "max_xy_mps", 0.01, 0.8)
+    number(landing["coarse_speed_mps"], "coarse_speed_mps", .01, .4)
+    number(landing["coarse_tolerance_m"], "coarse_tolerance_m", .02, .25)
     number(landing["descent_mps"], "descent_mps", 0.01, 0.4)
     number(landing["align_m"], "align_m", 0.005, 0.25)
     number(landing["handoff_xy_m"], "handoff_xy_m", 0.005, landing["align_m"])

@@ -36,7 +36,7 @@ def verify(run, fault):
                 name+" continued after "+fault)
         require(any(e.get("value") == "ABORT" for e in mine), "missing local abort")
         refs = [e for e in mine if e["event"] == "reference"]
-        if fault != "ref_loss":
+        if fault not in ("ref_loss", "no_pad"):
             require(not refs and "POSE_REF" not in states, name+" premature reference")
         if fault == "ref_loss":
             require(len(goals) == 2*count and refs and states.count("POSE_REF") == 1 and
@@ -68,6 +68,12 @@ def verify(run, fault):
                     [e for e in mine if e["event"] == "fcu"][-1]["value"][1] is False and
                     states[-1] == "WAIT_OFFBOARD", name+" armed without joint readiness")
         else:
+            require(refs and states.count("POSE_REF") == 1 and
+                    all(e["xyz"][2] == refs[0]["xyz"][2] and e["yaw"] == refs[0]["yaw"] for e in refs)
+                    and not any(e.get("value") in ("ALIGN", "DESCEND", "LAND_HOME") for e in mine),
+                    name+" started final approach without joint pad lock")
+            if name == "uav2":
+                require(all(e["xyz"] == refs[0]["xyz"] for e in refs), "moved without a board")
             pads = [e for e in mine if e["event"] == "pad"]
             require(len(pads) == (1 if name == "uav1" else 0) and
                     not [e for e in mine if e["event"] == "vision"][-1]["value"],

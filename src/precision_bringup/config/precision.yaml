@@ -7,8 +7,11 @@ landing:
   handoff_height_m: 0.40      # 相对锁定板面高度，接近此值并稳定后移交飞控
   max_radius_m: 0.70          # 最后航点附近允许校位的半径
   max_plane_error_m: 0.22     # 视觉反算板面与配置高度的最大差
-  max_age_s: 0.35             # 仅采样期限制图像年龄
-  acquire_timeout_s: 12       # 最多悬停采样的时间
+  max_age_s: 0.35             # 粗调和精定位都只接收新图像
+  coarse_timeout_s: 12        # 等待见码及水平粗调的总时限
+  coarse_speed_mps: 0.15      # 粗调参考速度，同时受 max_xy_mps 限制
+  coarse_tolerance_m: 0.10    # 机体参考点与估计板心的水平距离，进入后保持并换新帧
+  acquire_timeout_s: 12       # 首次进入精定位后的时限，退回粗调也不重置
   min_frames: 8               # 时间戳不同的内点，无需连续识别
   sample_window_s: 3.0        # 参与估计的图像时间窗口
   max_sample_gap_s: 0.35      # 有效观测相隔过久时重新累计，允许漏帧
@@ -18,11 +21,11 @@ landing:
   max_yaw_scatter_deg: 5.0    # 限制有效观测的航向离散度
   acquire_max_speed_mps: 0.085
   max_tilt_deg: 10.0
-  max_pose_step_m: 0.10       # 从采样到移交，每两条相邻定位之间的上限
+  max_pose_step_m: 0.10       # 从粗调到移交，每两条相邻定位之间的上限
   max_yaw_step_deg: 12.0
 
-  # 锁定后只发 cmd_pose_ref。水平、垂直、航向限速针对参考点。
-  tracking_timeout_s: 45      # 包含锁点后等候另一架、切换、校位和降高
+  # 粗调开始后只发 cmd_pose_ref。水平、垂直、航向限速针对参考点。
+  tracking_timeout_s: 45      # 包含锁点后等候另一架、校位和降高
   align_yaw: true             # 首次下降前将机头对准印刷图案上方
   yaw_offset_deg: 0.0         # 相对图案上方的附加偏航，逆时针为正
   max_yaw_rate_deg_s: 15.0

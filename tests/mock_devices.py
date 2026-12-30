@@ -177,7 +177,7 @@ def camera(name):
 
     def phase(msg):
         nonlocal sampling
-        sampling = msg.data == "ACQUIRE"
+        sampling = msg.data in ("COARSE", "FINE_SAMPLE")
 
     def send(pose):
         nonlocal count

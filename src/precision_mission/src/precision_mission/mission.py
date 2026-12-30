@@ -1,9 +1,9 @@
 """One flight, one command source. No direct MAVROS setpoints or arming calls."""
 import time
 
-import numpy as np
 import rospy
 
+from .acquisition import PadAcquisition
 from .guidance import LandingGuide
 from .link import StopMission, now, rpc
 
@@ -47,50 +47,87 @@ class PrecisionFlight:
                 return
             wait_tick(deadline, "Goal timed out in " + phase)
 
-    def acquire(self, waypoint):
+    def begin_hold(self, guide):
+        """Transfer the final goal once. Start streaming the measured hover before moving."""
         io = self.link
-        guide = LandingGuide(self.landing, self.vehicle, waypoint, max_lead=io.max_lead)
-        io.begin_approach(self.landing)
-        start_stamp = now()
+        while True:
+            io.check(("POSE_CTRL",))
+            if not io.owns_pose():
+                raise StopMission("Lost final waypoint ownership")
+            if io.stable() and io.navigation_fresh():
+                break
+            wait_tick(self.approach_deadline, "Unstable final goal before coarse alignment")
+        self.switch_to_reference()
+        end = min(self.approach_deadline, time.monotonic() + .75)
+        pose, _ = io.check(("HOVER",))
+        hold = PadAcquisition(guide, pose, now())
+        while not io.ref_owned:
+            if not io.navigation_fresh():
+                raise StopMission("Stale navigation before POSE_REF acceptance")
+            hold.check_pose(pose)
+            io.send_reference(hold.reference, pose)
+            wait_tick(end, "POSE_REF control not accepted")
+            pose, _ = io.check(("HOVER", "POSE_REF"))
+        return hold
+
+    def acquire(self, waypoint):
+        io, cfg = self.link, self.landing
+        guide = LandingGuide(cfg, self.vehicle, waypoint, max_lead=io.max_lead)
+        io.begin_approach(cfg)
         io.phase("ACQUIRE")
+        self.approach_deadline = time.monotonic() + cfg["coarse_timeout_s"]
+        hold = self.begin_hold(guide)
+        io.phase(hold.phase)
         io.enable.publish(True)
-        end = time.monotonic() + self.landing["acquire_timeout_s"]
+        hold.after = now()
+        self.approach_deadline = time.monotonic() + cfg["coarse_timeout_s"]
+        sampling_started = False
         try:
             while True:
-                pose, speed = io.check(("POSE_CTRL",))
-                if not io.owns_pose():
-                    raise StopMission("Lost final waypoint ownership")
-                if not (io.stable() and speed <= self.landing["acquire_max_speed_mps"]
-                        and pose.tilt_deg <= self.landing["max_tilt_deg"] and io.navigation_fresh()
-                        and np.linalg.norm(pose.xyz-waypoint[:3]) <= .09):
-                    start_stamp = now()
-                    guide.reset_hover()
+                if time.monotonic() >= self.approach_deadline:
+                    raise StopMission("No stable landing pad in %s: %s" % (hold.phase, hold.reason))
+                pose, speed = io.check(("POSE_REF",))
+                frames, history = io.observations(hold.after, cfg["max_age_s"])
+                hold.update(pose, speed, io.navigation_fresh(), frames[-1] if frames else None,
+                            history, now())
+                io.send_reference(hold.reference, pose)
+                if hold.phase != io.phase_name:
+                    rospy.loginfo("Pad transition %s: %s, hold XY=(%.3f, %.3f)",
+                                  hold.phase, hold.reason, *hold.reference[:2])
+                    io.phase(hold.phase)
+                if hold.phase == "FINE_SAMPLE" and not sampling_started:
+                    self.approach_deadline = time.monotonic() + cfg["acquire_timeout_s"]
+                    sampling_started = True
+                if guide.locked:
+                    io.check_approach()
+                    io.check_position((*guide.target[:2], guide.target[2]+cfg["handoff_height_m"]))
+                    guide.start_reference(pose, hold.reference)
+                    self.approach_deadline = time.monotonic() + cfg["tracking_timeout_s"]
+                    io.publish_pad(frames[-1].header.stamp, guide.target)
+                    rospy.loginfo("Fixed pad map XYZ=(%.3f, %.3f, %.3f), yaw %.2f deg, "
+                                  "%d/%d inliers, span %.3f s, max radius %.3f m",
+                                  *guide.target, guide.yaw_deg, guide.count,
+                                  len(guide.samples), guide.span, guide.scatter)
+                    io.phase("PAD_LOCKED")
+                    return guide
+                if hold.reason.startswith("outside_pad_area"):
+                    rospy.logwarn_throttle(2., "Rejected map pad: %s", hold.reason)
                 else:
-                    frames, history = io.observations(start_stamp, self.landing["max_age_s"])
-                    for obs in frames:
-                        if not (obs.detected and obs.metric_valid and obs.reason == "ok" and
-                                0 <= obs.reprojection_px <= guide.board.max_reprojection_px):
-                            guide.reason = obs.reason or "invalid_observation"
-                            continue
-                        guide.observe(obs.header.stamp.to_sec(), obs.header.frame_id,
-                                      obs.ids, obs.corners_px, history, now())
-                        if guide.locked:
-                            io.check_approach()
-                            io.check_position((*guide.target[:2], guide.target[2]+self.landing["handoff_height_m"]))
-                            self.approach_deadline = time.monotonic() + self.landing["tracking_timeout_s"]
-                            io.publish_pad(obs.header.stamp, guide.target)
-                            rospy.loginfo("Fixed pad map XYZ=(%.3f, %.3f, %.3f), yaw %.2f deg, "
-                                          "%d/%d inliers, span %.3f s, max radius %.3f m",
-                                          *guide.target, guide.yaw_deg, guide.count,
-                                          len(guide.samples), guide.span, guide.scatter)
-                            io.phase("PAD_LOCKED")
-                            return guide
-                rospy.loginfo_throttle(1., "Pad acquisition: %s (%d inliers)", guide.reason, guide.count)
-                wait_tick(end, "No stable landing pad: " + guide.reason)
+                    rospy.loginfo_throttle(1., "Pad %s: %s (%d inliers)", hold.phase, hold.reason, guide.count)
+                wait_tick(self.approach_deadline, "No stable landing pad in %s: %s" % (hold.phase, hold.reason))
         finally:
-            # Keep raw video and diagnostics running. No new detections are needed
-            # while waiting for the peer, changing modes or flying the approach.
             io.enable.publish(False)
+
+    def hold_for_peer(self, guide):
+        """Keep the corrected reference alive throughout the ACQUIRE barrier."""
+        self.check_deadline()
+        io = self.link
+        pose, speed = io.check(("POSE_REF",))
+        if not io.ref_owned:
+            raise StopMission("Lost POSE_REF while waiting for peer")
+        ready = guide.hold_ready(pose, speed, io.navigation_fresh())
+        io.send_reference(guide.reference, pose)
+        return ready
 
     def check_deadline(self):
         if time.monotonic() >= self.approach_deadline:
@@ -131,27 +168,16 @@ class PrecisionFlight:
 
     def track(self, guide):
         io = self.link
-        self.switch_to_reference()
-        start = time.monotonic()
-        io.check(("HOVER",))
         while True:
             self.check_deadline()
-            pose, speed = io.check(("POSE_REF",) if io.ref_owned else ("HOVER", "POSE_REF"))
-            if not io.ref_owned:
-                if not io.navigation_fresh():
-                    raise StopMission("Stale navigation before POSE_REF acceptance")
-                if time.monotonic() - start > .75:
-                    raise StopMission("POSE_REF control not accepted")
-                # Hold the first measured XYZ, but advance the pose clock while awaiting acceptance.
-                io.send_reference(guide.start_reference(pose), pose)
-            else:
-                command = guide.command(pose, speed, fresh=io.navigation_fresh())
-                io.phase(command.phase)
-                io.send_reference(command.reference, pose)
-                rospy.loginfo_throttle(1., "Fixed pad XY error %.3f m, height %.3f m, yaw error %.1f deg",
-                                       command.error_m, command.height_m, command.yaw_error_deg)
-                if command.phase == "HANDOFF":
-                    return
+            pose, speed = io.check(("POSE_REF",))
+            command = guide.command(pose, speed, fresh=io.navigation_fresh())
+            io.phase(command.phase)
+            io.send_reference(command.reference, pose)
+            rospy.loginfo_throttle(1., "Fixed pad XY error %.3f m, height %.3f m, yaw error %.1f deg",
+                                   command.error_m, command.height_m, command.yaw_error_deg)
+            if command.phase == "HANDOFF":
+                return
             wait_tick(self.approach_deadline, "Fixed pad approach timeout")
 
     def abort(self):

@@ -1,6 +1,7 @@
 import math
 from pathlib import Path
 import unittest
+from unittest.mock import patch
 
 import cv2
 import numpy as np
@@ -75,6 +76,30 @@ class TestNestedPad(unittest.TestCase):
         left = self.gray[736:907, 727:898].copy()
         self.assertIsNone(self.detector.detect(left).pixel)
         self.assertIsNone(self.detector.detect(np.hstack([center, center])).pixel)
+
+    def test_small_single_side_marker_only_supplies_coarse_board_pixel(self):
+        # At quarter scale the printed side tag is about 30 pixels across.
+        small = cv2.resize(self.gray, None, fx=.25, fy=.25, interpolation=cv2.INTER_AREA)
+        h, w = small.shape
+        cam = Camera(w, h, [1182., 0., w/2, 0., 1181., h/2, 0., 0., 1.], [0.]*5)
+        detector = Detector(Board(.033, .097, .332))
+        board = detector.detect(small, cam)
+        self.assertEqual(board.reason, "ok")
+        left = np.full_like(small, 255)
+        left[185:225, 182:222] = small[185:225, 182:222]
+        self.assertIsNone(detector.detect(left, cam).pixel)
+        obs = detector.detect(left, cam, allow_satellite=True)
+        self.assertEqual((obs.reason, obs.ids), ("single_satellite", (3,)))
+        self.assertIsNone(obs.camera_m)
+        np.testing.assert_allclose(obs.pixel, board.pixel, atol=5.)
+
+    def test_failed_pose_can_supply_pixels_but_no_metric_fix(self):
+        raw = cv2.resize(self.gray, (800, 600), interpolation=cv2.INTER_AREA)
+        with patch("precision_vision.detector.cv2.solvePnP", return_value=(False, None, None)):
+            obs = self.detector.detect(raw, self.camera)
+        self.assertEqual(obs.reason, "pixels_only")
+        self.assertIsNone(obs.camera_m)
+        np.testing.assert_allclose(np.subtract(obs.pixel, obs.delta), [406., 290.])
 
     def test_blank_and_unrelated_square(self):
         noise = np.full((300, 300), 255, np.uint8)

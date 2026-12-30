@@ -1,12 +1,12 @@
 # 双机协同往返与 ArUco 精准降落
 
-两架 PX4 飞机各有一条航线。先到的飞机在自己的点上等，等同一序号的两机都稳定到位，协调节点才允许继续。两机在各自目标点降落、锁桨、投放，等待约定时间后再次解锁，按各自航点倒序飞回。返航到起点上空后，两机悬停识别各自的固定 ArUco 板，用多帧图像和同时刻的飞控位姿算出落点。两机都锁定后，各机只根据本机定位跟踪连续的 `map` 位置参考，先校正 XY 和可选航向，再缓慢下降。
+两架 PX4 飞机各有一条航线。先到的飞机在自己的点上等，等同一序号的两机都稳定到位，协调节点才允许继续。两机在各自目标点降落、锁桨、投放，等待约定时间后再次解锁，按各自航点倒序飞回。返航到起点上空后，两机各自开启视觉识别，等高靠近自己的 ArUco 板中心，再用新图像和拍摄时的飞控位姿锁定落点。两机都就绪后，各自校正 XY 和可选航向，再缓慢下降。
 
 **仿真**使用 ROS Noetic、PX4 SITL 和 Gazebo Classic。两架机都使用下视相机和原图中的嵌套 ArUco 板。舵机由 ROS 节点模拟命令与回执，没有接入硬件，也没有模拟载荷脱离后的动力学。双机工作空间内含视觉、码板、校位降落与外设启动代码，唯一需要叠加的项目工作空间是 `uav_base_ws`。
 
 **实机适配**在两台机载电脑上都运行 `bash start_physical.sh`，程序按 `config/local/physical/team.yaml` 中的 IP 识别机号、配置 ROS 网络、启动本机设备并配对。每台电脑有独立的 ROS Master，同步任务阶段、进度和投放补偿后的末段终点。**只有首次起飞需要飞手确认解锁和 OFFBOARD。** 两机在目标点落地锁桨，收到打开和闭合回执并通过复检后，会自动切换 OFFBOARD、按约定时刻请求解锁。双方确认接管后先升至各自 `target` 高度，两机都稳定到位再沿原路返航。投放区须保持无人。默认关闭任务授权，详见[双机实机部署与验收](docs/deployment.md)。自动返航交接尚未实飞验收。
 
-[本轮双机回放](docs/results/pose_ref_flight.html) · [固定落点仿真与故障测试](docs/validation.md#固定落点回归) · [初始化本地参数](#初始化本地参数) · [单机视觉测试](#单机视觉测试) · [航线模板](src/dual_mission/config/mission.yaml) · [降落模板](src/precision_bringup/config/precision.yaml)
+[此前版本的双机回放](docs/results/pose_ref_flight.html) · [固定落点仿真与故障测试](docs/validation.md#固定落点回归) · [初始化本地参数](#初始化本地参数) · [单机视觉测试](#单机视觉测试) · [航线模板](src/dual_mission/config/mission.yaml) · [降落模板](src/precision_bringup/config/precision.yaml)
 
 ## 初始化本地参数
 
@@ -141,10 +141,10 @@ bash start_sim.sh --mission docs/results/variant.yaml --gui --view both
 | `/<机名>/progress` | [Progress](src/dual_mission/msg/Progress.msg) 含状态、当前目标时间戳、有效位置、可撤销的就绪标志、预约时刻回执和错误 |
 | `/<机名>/mavros/state`、`extended_state`、`local_position/pose` | 每架机独立的连接、解锁、落地状态和本地位姿 |
 | `/<机名>/uav_ctrl/cmd_pose`、`goal_heartbeat` | 本机 pilot 发送离散航点，并在等候对机时维持目标心跳 |
-| `/<机名>/uav_ctrl/cmd_pose_ref` | 双机各自锁定后由本机 pilot 持续发送 `map` 位置参考，通常约 25 Hz。与离散航点、速度指令互斥 |
+| `/<机名>/uav_ctrl/cmd_pose_ref` | 从等高粗调开始，本机 pilot 持续发送 `map` 位置参考，通常约 25 Hz。与离散航点、速度指令互斥 |
 | `/<机名>/uav_servo/command`、`ack` | 投放命令及同一 ID 的模拟回执。超时不重发、不再次解锁 |
 | `/<机名>/camera/rgb/image_raw`、`camera_info` | Gazebo 提供的 RGB 图和内参，默认 848×480、10 Hz |
-| `/<机名>/precision/phase`、`debug_image`、`target`、`pad_map` | 当前阶段、识别叠加图、采样期的相机系偏差与角点、每机本轮唯一锁定的局部板心 |
+| `/<机名>/precision/phase`、`debug_image`、`target`、`pad_map` | 当前阶段、识别叠加图、粗调和精定位期间的图像偏差与有效角点、每机本轮唯一锁定的局部板心 |
 
 - 到点需匹配本次受理与到达时间戳、持续稳定，且位置误差不超过 9 cm、速度不超过 0.10 m/s。任一架先到时仍保持目标心跳。两机都达标后才累计共同停留时间。
 - 目标点通过各自的 `uav_ctrl/land` 交给飞控。等待控制器 `LANDED`、飞控 `armed=false`、地面状态、锁桨之后的新定位样本、低速和投放口对位同时成立。全程没有强制上锁操作。
@@ -155,15 +155,16 @@ bash start_sim.sh --mission docs/results/variant.yaml --gui --view both
 
 两机共用所选配置的 `landing` 段。仿真默认读取 `config/local/precision.yaml`，实机读取场地目录中的 `precision.yaml`。每架机独立计算本机的 `map` 坐标，图像和板心均留在本机。
 
-1. **悬停采样**。双机到达 `BACK_1` 后保持航点和心跳，进入 `ACQUIRE`。只在本机到点稳定、速度不超过 0.085 m/s、倾斜不超过 10° 时采样。原图与 `CameraInfo` 同时间戳，`LandingTarget.corners_px` 按 `ids` 顺序保存每码四个原始角点。对图像时刻的 `map` 位姿直接取样或在前后两条飞控位姿间插值，前后时间差各自不超过 55 ms，不外推。
-2. **拟合固定水平板**。使用标定内参去畸变，按安装外参和拍摄时完整机体姿态将角点射线转到 `map`。已知的印刷尺寸和角点次序同时约束板心 XYZ、板面高度与图案朝向。用回投误差、已知板面高度和距末航点的半径排除异常结果。中心码 2、外码 524 或至少两个不同的已知码可参与解算。单个侧码不放行，也不驱动飞机横移寻找目标。
-3. **一次锁定**。3 秒窗口内至少 8 帧，内点跨度至少 0.65 秒。允许漏帧，前后有效观测间隔超过 0.35 秒或退出稳定悬停时重新累计。保留距三维中位数 4.5 cm 内、角度偏差 5° 内的样本，要求占比至少 70% 且末帧为内点。以位置均值和圆周平均航向锁定。`PAD_LOCKED` 时每机发布一次锁存的 `precision/pad_map`，带最后一个内点的原始图像时间戳，关闭识别并悬停等候。12 秒内任一机未锁定，双方中止，不进入校位。
-4. **交接与校位**。两机都就绪后，各自从持有的 `POSE_CTRL` 申请 `hover`，确认 `PAUSED` 且 `ready=false`，再 `resume` 至 `HOVER` 且 `ready=true`。从实测悬停位置开始发 `cmd_pose_ref`，确认 `POSE_REF` 后才推进。`ALIGN` 时保持高度，XY 参考点最多推进 0.20 m/s，机头默认转向图案上方加 `yaw_offset_deg`，最大 15°/s。水平误差不超过 8 cm、航向误差不超过 5°、三维速度不超过 0.12 m/s，且参考已到位，至少保持 0.35 秒并收到 5 条不同时间戳的位姿才下降。
-5. **缓降与移交**。`DESCEND` 首次降低 Z 后释放航向，继续控制锁定板心 XY。Z 参考以最多 0.14 m/s 下降，最多领先实测高度 15 cm。水平误差超过 11 cm 时保持实测高度并重新校正，回到 8 cm 内且低速稳定才续降。`SETTLE` 时参考高度为**锁定板面 Z 加 0.40 m**。实测相对高度进入范围、水平误差不超过 7 cm 且低速稳定后，`HANDOFF` 再次复核并请求 `uav_ctrl/land`。各机独立移交，双方都已确认落地和上锁才完成任务。
+1. **接管悬停**。两机通过 `BACK_1` 后进入双机阶段 `ACQUIRE`。本机从持有的 `POSE_CTRL` 申请 `hover`，确认 `PAUSED` 和 `ready=false`，再 `resume` 至 `HOVER` 和 `ready=true`。从实测位置和航向开始发 `cmd_pose_ref`，确认 `POSE_REF` 后开启识别。粗调、精定位、等候对机和缓降共用这一次交接。
+2. **见码等高粗调**。`COARSE` 从最新一帧估计板心方向。按图像时间插值机体位姿，结合内参、畸变和安装外参，把板心射线投到预期板面 `pad_z_m`。校正的是机体至板心的水平偏差，相机前置时机体在板心正上方的图像偏差可以不为零。单个已知侧码可以按版式估计板心。若推算的中心略超画面边缘，只使用边缘方向粗调。每张新图只推进一步，模板上限 0.15 m/s，参考点最多领先 5 cm，保持高度和航向。无有效新图则保持上次参考。即使估计板心偏远，参考点也受本机降落区约束。
+3. **就近精定位**。实测机体距估计板心不超过 `coarse_tolerance_m`（默认 10 cm）且有有效米制观测时，进入 `FINE_SAMPLE`，冻结当前位置参考，丢弃切换前拍到的帧。用粗调后的保持位置判断稳定，允许离开原航点。默认速度不超过 0.085 m/s、倾角不超过 10°、距保持位置不超过 9 cm。略过不稳帧。单帧大偏差不会清空已有样本。相邻两次有效米制观测的板心估计一致，且偏差都超过粗调阈值的 1.5 倍时，清空样本并重新粗调。开启识别后最多粗调 12 秒，首次进入精定位后另计 12 秒，重入粗调不续期。
+4. **锁点并等候对机**。只用中心码 2、外码 524 或多个已知码的实测角点，按图像时间和前后各 55 ms 内的飞控位姿拟合水平板。保留重投影、板面高度和距原航点半径检查。默认 3 秒内至少 8 个内点、跨度至少 0.65 秒，允许漏帧，间隔超过 0.35 秒重新累计。要求三维离散度不超过 4.5 cm、角度偏差不超过 5°、内点占比至少 70% 且末帧为内点。`PAD_LOCKED` 发布一次带末帧时间戳的 `precision/pad_map`，随即关闭识别，继续发送粗调后的保持位置。两机都锁定且稳定后才进入 `VISUAL_LAND`。
+5. **最后校位**。`ALIGN` 时保持高度，XY 参考点最多推进 0.20 m/s，机头默认转向图案上方加 `yaw_offset_deg`，最大 15°/s。水平误差不超过 8 cm、航向误差不超过 5°、三维速度不超过 0.12 m/s，且参考已到位，至少保持 0.35 秒并收到 5 条不同时间戳的位姿才下降。
+6. **缓降与移交**。`DESCEND` 首次降低 Z 后释放航向，继续控制锁定板心 XY。Z 参考以最多 0.14 m/s 下降，最多领先实测高度 15 cm。水平误差超过 11 cm 时保持实测高度并重新校正，回到 8 cm 内且低速稳定才续降。`SETTLE` 时参考高度为**锁定板面 Z 加 0.40 m**。实测相对高度进入范围、水平误差不超过 7 cm 且低速稳定后，`HANDOFF` 再次复核并请求 `uav_ctrl/land`。各机独立移交，双方都已确认落地和上锁才完成任务。
 
-**失效处理**。从采样至移交，检查每对相邻位姿。位置跳变超过 10 cm 或偏航跳变超过 12° 会中止。跟踪时短时导航变旧或倾角超限先进入 `HOLD`，位置或速度超过 0.35 秒未更新、定位异常、越界、协同失联或锁点后 45 秒超时均中止。锁点超时包含等候另一架和控制权交接。连续位置参考的时限取 0.30 秒和 `pose_timeout` 的较小值。底座断流回悬停或控制权丢失后，本次任务不会恢复旧参考。空中中止不等于已经落地，实机须由飞手确认状态并接管。
+**失效处理**。从粗调至移交，检查每对相邻位姿。位置跳变超过 10 cm 或偏航跳变超过 12° 会中止。跟踪时短时导航变旧或倾角超限先进入 `HOLD`，位置或速度超过 0.35 秒未更新、定位异常、越界、协同失联或锁点后 45 秒超时均中止。锁点后的跟踪时限包含等候另一架。连续位置参考的时限取 0.30 秒和 `pose_timeout` 的较小值。底座断流回悬停或控制权丢失后，本次任务不会恢复旧参考。空中中止不等于已经落地，实机须由飞手确认状态并接管。
 
-此流程适用于固定的水平码板。`pad_z_m` 表示场地预期板面高度，用于预检和排除错误观测。锁点后不再根据图像调整落点，缓慢定位漂移、图像时延、印刷尺寸和外参误差都会影响结果。参见[角点解算](src/precision_vision/src/precision_vision/plane.py)、[图像与位姿配对](src/precision_mission/src/precision_mission/link.py)、[锁点与校位](src/precision_mission/src/precision_mission/guidance.py)和[双机放行](src/dual_mission/src/dual_mission/flight.py)。
+此流程适用于固定的水平码板。`pad_z_m` 表示场地预期板面高度，用于预检、粗调射线投影和精定位高度校验。锁点后不再根据图像调整落点，缓慢定位漂移、图像时延、印刷尺寸和外参误差都会影响结果。参见[角点解算](src/precision_vision/src/precision_vision/plane.py)、[图像与位姿配对](src/precision_mission/src/precision_mission/link.py)、[等高粗调](src/precision_mission/src/precision_mission/acquisition.py)、[锁点与校位](src/precision_mission/src/precision_mission/guidance.py)和[双机放行](src/dual_mission/src/dual_mission/flight.py)。
 
 ## 单机视觉测试
 
@@ -197,7 +198,7 @@ bash start_vision.sh --view
 | 无桨联检，接入设备，不进入任务 | `bash start_physical.sh --prepare` |
 | 完成实机验收并在两机授权后的正式入口 | `bash start_physical.sh` |
 
-默认场地为 `config/local/physical`，其他场地可在命令末尾传入目录。升级时两机须同时更新，旧版手动返航节点与新版不能配对。启动后会初始化闭合舵机。飞手只在 `MANUAL_OUT` 确认首次起飞。之后的 `RESTART → OFFBOARD_BACK → SYNC_BACK → ARM_BACK` 由程序完成，不再等待第二次操作。开发机使用 `bash tests/run_physical_mock.sh --auto` 可在隔离网络中验证全流程。
+默认场地为 `config/local/physical`，其他场地可在命令末尾传入目录。升级时两机须同时更新，本版会拒绝与旧版降落流程配对。启动后会初始化闭合舵机。飞手只在 `MANUAL_OUT` 确认首次起飞。之后的 `RESTART → OFFBOARD_BACK → SYNC_BACK → ARM_BACK` 由程序完成，不再等待第二次操作。开发机使用 `bash tests/run_physical_mock.sh --auto` 可在隔离网络中验证全流程。
 
 ## 仿真首次搭建
 

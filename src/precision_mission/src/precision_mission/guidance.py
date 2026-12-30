@@ -20,6 +20,8 @@ class Guidance:
 
 
 class LandingGuide:
+    hold_tolerance = .09  # measured XYZ relative to the post-coarse hold, in metres
+
     def __init__(self, config, vehicle, last_waypoint, max_lead=.6):
         self.cfg = config
         self.center = np.asarray(last_waypoint[:2])
@@ -76,10 +78,14 @@ class LandingGuide:
                                        pose.xyz + rotation @ self.offset, rotation @ self.rotation)
         except (cv2.error, ValueError) as exc:
             return self.reject(str(exc))
-        if (not np.isfinite(target).all() or
-                abs(target[2] - cfg["pad_z_m"]) > cfg["max_plane_error_m"] or
-                np.linalg.norm(target[:2] - self.center) > cfg["max_radius_m"]):
-            return self.reject("outside_pad_area")
+        if not np.isfinite(target).all() or not np.isfinite(yaw):
+            return self.reject("nonfinite_pad")
+        radius = np.linalg.norm(target[:2] - self.center)
+        dz = abs(target[2] - cfg["pad_z_m"])
+        if radius > cfg["max_radius_m"] or dz > cfg["max_plane_error_m"]:
+            return self.reject("outside_pad_area XYZ=(%.3f,%.3f,%.3f) radius=%.3f/%.3f m "
+                               "dz=%.3f/%.3f m" % (*target, radius, cfg["max_radius_m"],
+                                                   dz, cfg["max_plane_error_m"]))
         if pose.xyz[2] - target[2] <= cfg["handoff_height_m"] + .08:
             return self.reject("low_acquisition_height")
         # Permit missed frames, but do not splice two separate observation bursts.
@@ -118,11 +124,14 @@ class LandingGuide:
         self.yaw_deg = float(np.angle(headings[good].mean(), deg=True))
         self.reason = "locked"
 
+    def check_radius(self, pose):
+        if np.linalg.norm(pose.xyz[:2] - self.center) > self.cfg["max_radius_m"]:
+            raise ValueError("Aircraft outside landing area")
+
     def _check_area(self, pose):
         if not self.locked:
             raise ValueError("No fixed landing point")
-        if np.linalg.norm(pose.xyz[:2] - self.center) > self.cfg["max_radius_m"]:
-            raise ValueError("Aircraft outside landing area")
+        self.check_radius(pose)
         if pose.xyz[2] - self.target[2] < self.cfg["handoff_height_m"] - .10:
             raise ValueError("Below landing handoff floor")
 
@@ -140,19 +149,28 @@ class LandingGuide:
         self.stage = None
         self.stable_count = 0
 
-    def start_reference(self, pose):
-        """Start at measured hover, never at the last waypoint or the pad."""
+    def start_reference(self, pose, hold=None):
+        """Continue the coarse hold without jumping to a new XYZ or heading."""
         self._check_area(pose)
         if pose.tilt_deg > self.cfg["max_tilt_deg"]:
             raise ValueError("Tilt too large at position handover")
         if self.reference is None:
-            if pose.xyz[2]-self.target[2] <= self.cfg["handoff_height_m"]+.05:
+            height = min(pose.xyz[2], hold[2]) if hold is not None else pose.xyz[2]
+            if height-self.target[2] <= self.cfg["handoff_height_m"]+.05:
                 raise ValueError("Insufficient height at position handover")
-            self.reference = (*pose.xyz, pose.yaw_deg)
+            self.reference = hold if hold is not None else (*pose.xyz, pose.yaw_deg)
             self.yaw_goal = (wrap_deg(self.yaw_deg + self.cfg["yaw_offset_deg"])
-                             if self.cfg["align_yaw"] else pose.yaw_deg)
+                             if self.cfg["align_yaw"] else self.reference[3])
         self.previous = pose
         return self.reference
+
+    def hold_ready(self, pose, speed, fresh):
+        """No reference motion until both fixed pads are ready."""
+        self._check_area(pose)
+        self.previous = pose
+        return (fresh and speed <= self.cfg["track_max_speed_mps"]
+                and pose.tilt_deg <= self.cfg["max_tilt_deg"]
+                and np.linalg.norm(pose.xyz - self.reference[:3]) <= self.hold_tolerance)
 
     def handoff_valid(self, pose, speed):
         """Recheck both measured state and the reference before the actual service request."""

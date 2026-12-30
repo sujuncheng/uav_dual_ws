@@ -46,7 +46,7 @@ def annotate(pixels, encoding, camera, phase, result, outlines):
     if result is not None and result.pixel is not None:
         target = tuple(np.rint(result.pixel).astype(int))
         if result.reason == "ok":
-            color, status = GREEN, "SAMPLING" if phase == "ACQUIRE" else "DETECTED"
+            color, status = GREEN, {"COARSE": "CENTERING", "FINE_SAMPLE": "SAMPLING"}.get(phase, "DETECTED")
         if np.linalg.norm(result.delta) > 10:
             cv2.arrowedLine(canvas, center, target, AMBER, 2, aa, tipLength=.14)
         line = "du %+.1f   dv %+.1f px" % result.delta

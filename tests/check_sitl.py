@@ -132,25 +132,40 @@ def verify(run):
                 states[-6:] == ["POSE_CTRL", "PAUSED", "HOVER", "POSE_REF", "LANDING", "LANDED"],
                 name+" missing handover or interrupted POSE_REF session")
         off = [e for e in records("vision") if not e["value"] and e["t"] >= enable[0]["t"]]
-        require(len(pads) == len(off) == len(phases("PAD_LOCKED")) == 1 and refs and
+        coarse, fine = phases("COARSE"), phases("FINE_SAMPLE")
+        require(len(pads) == len(off) == len(phases("PAD_LOCKED")) == 1 and refs and coarse and fine and
                 pads[0]["source"] == "/"+name+"/pilot" and pads[0]["frame"] == "map" and
-                start["ACQUIRE"] <= pads[0]["t"] <= start["VISUAL_LAND"] and
-                off[0]["t"] <= start["VISUAL_LAND"] <= refs[0]["t"],
-                name+" expected one fixed map target and detector off before motion")
-        stamps = {e["stamp"] for e in images if e["stamp"] <= pads[0]["stamp"]}
+                start["ACQUIRE"] <= refs[0]["t"] <= coarse[0]["t"] <= fine[-1]["t"] <= pads[0]["t"] and
+                pads[0]["t"] <= start["VISUAL_LAND"] and off[0]["t"] <= start["VISUAL_LAND"],
+                name+" expected coarse hold, new samples and one fixed map target before joint approach")
+        # Phase events are timed by the passive observer, which can trail the sender.
+        stamps = {e["stamp"] for e in images if e["stamp"] <= pads[0]["stamp"]
+                  and e["stamp"]*1e-9 >= fine[-1]["t"]-.03}
         require(len(stamps) >= landing["min_frames"] and
                 (max(stamps)-min(stamps))*1e-9 >= landing["min_sample_span_s"] and
                 images[0]["t"] >= start["ACQUIRE"] and
-                max(e["stamp"] for e in images)*1e-9 <= refs[0]["t"] and
+                max(e["stamp"] for e in images)*1e-9 <= start["VISUAL_LAND"] and
                 phases("ALIGN") and phases("DESCEND") and phases("SETTLE") and
                 phases("HANDOFF") and phases("HOME_LOCKED"),
-                name+" missing hover samples or navigation-only descent")
+                name+" missing post-coarse samples or navigation-only descent")
         xyz = pads[0]["xyz"]
         lock_error = distance(xyz, simulation[name]["pad_xy_m"])
         require(lock_error < .08, name+" wrong locked XY in the local frame")
         require(all(m["source"] == "/"+name+"/pilot" and m["frame"] == "map"
-                    and m["valid_q"] and m["stamp"] > pads[0]["stamp"] for m in refs),
+                    and m["valid_q"] and m["stamp"]*1e-9 >= start["ACQUIRE"] for m in refs),
                 name+" invalid source, frame, time or quaternion")
+        before = [m for m in refs if m["stamp"]*1e-9 < start["VISUAL_LAND"]]
+        waiting = [m for m in before if m["stamp"]*1e-9 >= fine[-1]["t"]]
+        require(waiting and all(same_position(m["xyz"], waiting[0]["xyz"]) for m in waiting)
+                and all(m["yaw"] == refs[0]["yaw"] and
+                        distance(m["xyz"], route.inbound[-1]) <= landing["max_radius_m"] for m in before),
+                name+" changed hold at the peer barrier or exceeded the landing area")
+        speed = min(landing["coarse_speed_mps"], landing["max_xy_mps"])
+        require(all(distance(a["xyz"], b["xyz"]) <= .10*speed+1e-6
+                    for a, b in zip(before, before[1:])), name+" excessive coarse step")
+        if distance(refs[0]["xyz"], xyz) > landing["coarse_tolerance_m"] + .06:
+            require(distance(waiting[0]["xyz"], xyz) < distance(refs[0]["xyz"], xyz),
+                    name+" offset board did not get closer during coarse alignment")
         gaps = [(b["stamp"]-a["stamp"])*1.e-9 for a, b in zip(refs, refs[1:])]
         require(gaps and min(gaps) > 0. and max(gaps) < .30, name+" reference stream gap")
         release_yaw = next((i for i, m in enumerate(refs) if m["yaw"] is None), 0)

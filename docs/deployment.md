@@ -141,9 +141,9 @@ bash start_vision.sh --local uav1 --view
 - **已经启动相机**　使用 `bash start_vision.sh --local uav1 --vision-only --view`。在同一本机 ROS Master 上，原图和 `CameraInfo` 各需要一个发布者，话题、帧名和内参需与所选档案一致，两条消息的时间戳需相同。退出识别后保留原相机。
 - **尚未标定**　使用 `bash start_vision.sh --base-vehicle ~/uav_base_ws/config/vehicles/uav_l --pixel-only --view`，将示例机体名替换为自己的目录。此组合只需该机 `camera/camera.yaml`。以[仓库样图](../src/precision_vision/data/aruco.png)的相对布局估算板心，忽略尺寸和内参，`metric_valid=false`，米制坐标为 `NaN`。此时 `/precision/camera_ready` 也保持 `false`，它表示已校验内参。缺少标定时默认模式会报错，只有显式选择 `--pixel-only` 才进入像素模式。
 - **无图形环境**　省略 `--view`。终端每秒报告一次识别状态。需要预览时使用带桌面或 X11 转发的终端，并安装 `ros-noetic-rqt-image-view`。
-- **退出**　按 `Ctrl+C`。测试结束后再运行 `bash start_physical.sh`。正式任务保持原来的阶段控制，返航采样时才启用检测。
+- **退出**　按 `Ctrl+C`。测试结束后再运行 `bash start_physical.sh`。双机任务到达返航起点并接管悬停后才开启识别。
 
-预览中的青色十字为参考中心，橙色圆圈为码板中心，绿色轮廓为实际识别出的码。`/precision/target` 的 `du` 向右为正，`dv` 向下为正。米制模式以标定主点为参考，像素模式以图像几何中心为参考。`metric_valid=true` 时，`center_camera` 表示从相机光心指向板心的向量，X 向右、Y 向下、Z 沿镜头朝前，单位为米。单机测试不依赖机体安装外参，不会输出 `map` 落点或控制指令。正式任务仍严格检查安装外参。
+预览中的青色十字为参考中心，橙色圆圈为码板中心，绿色轮廓为实际识别出的码。`/precision/target` 的 `du` 向右为正，`dv` 向下为正。米制模式以标定主点为参考，像素模式以图像几何中心为参考。`metric_valid=true` 时，`center_camera` 表示从相机光心指向板心的向量，X 向右、Y 向下、Z 沿镜头朝前，单位为米。使用标定相机时，单个侧码会显示 `single_satellite`，只能估算板心像素，`metric_valid=false`。单机测试不依赖机体安装外参，不会输出 `map` 落点或控制指令。正式任务仍严格检查安装外参。
 
 下图使用仓库样图生成的测试视频，显示相机主点、板心和五个识别框。底部读数来自测试视频的内参和预设几何关系，实机需要自己的标定数据。
 
@@ -171,7 +171,7 @@ python3 src/precision_vision/scripts/detect_image.py /path/to/raw.png \
 |---|---|
 | `team.yaml` | 每架机各有 `ip`、`base_vehicle` 两个字段 |
 | `mission.yaml` | `physical_verified`、两机各自原点、去程航点、投放口目标、最小间距、地面等待和超时。由此自动生成倒序返航。初始化示例的准备时限为 180 秒 |
-| `precision.yaml` | 悬停采样帧数与时间窗、飞控位姿配对容差、离群判据、校位和移交高度、速度阈值。保留 `drop.enabled: true` 以使用带回执的投放机构。兼容旧档案中的单机字段，航点和投放只按双机任务执行 |
+| `precision.yaml` | 等高粗调速度、进入精定位的距离、悬停采样帧数与时间窗、飞控位姿配对容差、离群判据、校位和移交高度、速度阈值。保留 `drop.enabled: true` 以使用带回执的投放机构。兼容旧档案中的单机字段，航点和投放只按双机任务执行 |
 | `uav1/vehicle.yaml`、`uav2/vehicle.yaml` | 各自起点的 `board` 实测尺寸与识别阈值 |
 
 各机以启动定位时的位置为本机 `map` 原点，初始前 X、左 Y、上 Z，位置单位为米，角度单位为度。两机初始轴向需平行同向。`origin_xy_m` 是各自原点在公共场地中的偏移，程序只做平移。投放点和起点应位于同一水平面附近，地面锁桨后需满足 `|z| ≤ 0.30 m`。去程与返程保持同一定位原点，禁止在投放点重启定位。间距检查没有考虑全部定位漂移、链路延迟及动态障碍物。
@@ -182,13 +182,15 @@ python3 src/precision_vision/scripts/detect_image.py /path/to/raw.png \
 
 | 核对项 | 参数和判据 |
 |---|---|
+| 见码粗调 | `coarse_speed_mps` 默认为 0.15 m/s，实际取它与 `max_xy_mps` 之中的较小值。按拍摄时的机体姿态及相机外参补偿安装偏移。机体距估计板心不超过 `coarse_tolerance_m`（默认 0.10 m）并得到有效米制观测后，固定当前位置参考，开始采新帧 |
+| 识别时限 | `coarse_timeout_s` 从开启识别算起，默认 12 秒。进入 `FINE_SAMPLE` 后按 `acquire_timeout_s` 另计时，默认 12 秒。退回粗调不会重置这个计时。原有档案缺失三个 `coarse_` 参数时自动采用默认值，两机均需更新代码，保留已标定的本地参数 |
 | 水平板与高度 | 核实 `vehicle.yaml` 的三项印刷尺寸。`pad_z_m` 是本机 `map` 中的预期板面高度，估计高度与其相差超过 `max_plane_error_m` 的帧会被剔除。移交目标为锁定板面 Z 加 `handoff_height_m`，默认 0.40 m。距地高度、机体参考点和相机高度要分开测量 |
 | 机头与印刷方向 | 新模板 `align_yaw` 为真，取从中心码 2 指向上方小码 4 的方向，加 `yaw_offset_deg`，绕 +Z 逆时针为正。设为假则校位时保持交接航向。首次降低 Z 后都释放偏航角控制，暂停重对准也不再追航向 |
 | 有效采样 | 模板要求 3 秒内至少 8 个不同时间戳的内点，覆盖至少 0.65 秒。`max_age_s` 限制单帧年龄，`max_sample_gap_s` 限制相邻有效观测的间隔。检查镜头时间戳与本机定位时间基准，旧帧或没有双侧匹配位姿的非同步帧会跳过 |
-| 参考与移交 | `max_xy_mps`、`descent_mps`、`max_yaw_rate_deg_s` 限制参考点的推进。`align_m`、`pause_m`、`handoff_xy_m` 是实测水平误差门限。`stable_s` 与 `stable_poses` 需同时满足。`tracking_timeout_s` 从本机锁点起计，包括等候对机和切换控制 |
+| 参考与移交 | `max_xy_mps`、`descent_mps`、`max_yaw_rate_deg_s` 限制参考点的推进。`align_m`、`pause_m`、`handoff_xy_m` 是实测水平误差门限。`stable_s` 与 `stable_poses` 需同时满足。`tracking_timeout_s` 从本机锁点起计，包括等候对机和最后校位 |
 | 旧场地 | 未配置 `align_yaw` 时保持交接航向。已有的速度、时间和误差门限继续生效。旧 `kp_xy`、`ki_xy`、`damping_xy`、`loss_timeout_s` 会忽略，可从两机档案一起移除 |
 
-锁点后不再使用图像闭环。码板需静止、水平，定位须在锁点至落地期间维持同一个局部参考系。确认悬停视场内能看到中心码、外码或至少两个不同的已知小码。单侧码不会驱动横移搜寻。若已确定机头无对齐要求，可先关闭 `align_yaw`，减少进场转向。
+锁点后不再使用图像闭环。码板需静止、水平，定位须在锁点至落地期间维持同一个局部参考系。确认悬停视场内能看到中心码、外码或至少两个不同的已知小码。仅见单个侧码时可以做等高粗调，无法据此锁点或下降。整个可见范围内应避免放置其他同 ID 的标记。若已确定机头无对齐要求，可先关闭 `align_yaw`，减少进场转向。
 
 ## 3. 先检查网络，再做无桨联检
 
@@ -225,7 +227,7 @@ bash start_physical.sh --prepare
 3. 每段航点都要两机稳定到位才继续。到达各自目标点后请求降落，两机均确认落地、锁桨和投放口对位后，再按任务配置打开、等待并闭合。回执缺失时不会重发。
 4. `RESTART` 阶段两机均保持锁桨。启动器收到本机 `REPLACE_CONTROLLER` 后独立核对地面、锁桨、旧控制器身份与 `LANDED` 状态，只更换本次启动的控制器。定位、MAVROS、相机与串口持续运行。两台新控制器都进入 `WAIT_OFFBOARD` 且最短投放等待已满足，才进入自动返航流程。
 5. 两台飞控按下表完成自动交接。首个返航航点沿用补偿后的目标点机体 XY、各自 `target[2]` 的高度及目标航向。两机均达到首点、稳定且飞控报告已在空中，才放行下一个航点。四个航点时，顺序为 `BACK_4 → BACK_3 → BACK_2 → BACK_1`。
-6. 两机回到 `BACK_1` 后悬停，进入 `ACQUIRE`。各机按图像时间戳与飞控位姿解算固定落点，锁点后立即关闭识别并保持悬停。两机都就绪后，按[固定码板降落流程](../README.md#固定码板降落)切入 `POSE_REF`，校正 XY 与可选航向，缓慢下降并移交降落。两机确认落地锁桨及 `COMPLETE` 后，本轮进程按顺序退出。
+6. 两机回到 `BACK_1` 后进入 `ACQUIRE`。各机先切入 `POSE_REF` 并开启识别，依次显示 `COARSE`、`FINE_SAMPLE` 和 `PAD_LOCKED`。锁点后关闭识别，继续在各自校正后的位置悬停。双机都就绪后执行[最后校位和缓降](../README.md#固定码板降落)。两机确认落地锁桨及 `COMPLETE` 后，本轮进程按顺序退出。
 
 ### 自动返航的交接条件
 
@@ -272,7 +274,8 @@ bash start_physical.sh --prepare
 | `PX4 rejected return arm` 或 `Unconfirmed service` | 立即核实两台飞控实际模式和解锁状态，按现场预案接管。保留双方本轮日志，切勿重发解锁命令 |
 | `Ground handover rejected` 或旧版 `Aircraft moved before both pilots were ready` | 对照地面放行表。新版记录触发项、`map_xyz`、参考 `ref_xy`、`dxy`、三轴合速度、解锁状态、飞控模式和控制器状态。旧版单条报错无法区分触发项 |
 | `Ground readiness not confirmed` | 按每个话题的详情区分未收到消息、更新过期、时间戳无效或当前状态不允许退出。若在 `ABORT` 之后出现，先查看触发中止的第一条报错 |
-| `ACQUIRE` 超时 | 对照 `camera_ready`、`target.reason` 与任务日志。检查飞控位姿与图像时间差、板面高度、外参、内点数及悬停稳定性 |
+| `COARSE` 超时 | 查看 `precision/debug_image` 与 `target.reason`。确认图像、内参、相机方向和时间戳匹配。`coarse_radius_limit` 表示移动参考已接近本机降落区边界，核对实际板位和定位原点 |
+| `FINE_SAMPLE` 超时 | `unstable_hover` 显示速度和相对粗调保持位置的误差。`outside_pad_area` 中的 `radius` 是板心距原航点的水平距离，`dz` 是估计板面与 `pad_z_m` 的差值，斜线后为上限。若只有高度超差，核对定位起始时机体参考点至板面的高度、印刷尺寸和相机外参。`pad_z_m` 与相机安装 Z 分别填写 |
 | 没有进入 `POSE_REF` | 核对是否在新底座运行，检查 `PAUSED` 和 `HOVER` 的新状态回报、空中状态、目标是否在围栏内以及 `max_carrot_dist`。交接前不得有其他指令源 |
 | `Lost POSE_REF` 或 `Position reference stream interrupted` | 检查 `/uav_ctrl/state`、`/uav_ctrl/ready`、`/uav_ctrl/cmd_pose_ref` 的时间戳与本机日志。控制器持权且定位正常时，断流超过 `min(0.30, pose_timeout)` 秒会保持当前位置。任务中止，飞手核实两机状态并接管，不自动恢复旧参考 |
 | 锁点后下降中止 | 检查 `localization_status`、位姿与速度时效、板心 XY 误差、围栏、协同心跳及控制器状态。若码板发生移动或定位原点改变，由飞手接管 |

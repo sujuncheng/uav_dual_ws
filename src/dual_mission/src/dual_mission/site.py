@@ -138,5 +138,5 @@ def load_site(path, local_name=None):
     check_separation(routes, landing["max_radius_m"], cfg["min_separation_m"],
                      defer_delivery=local_name is not None)
     return Site(folder, team, cfg, routes, controls, connections, hardware_ids, landing,
-                # Do not let a pilot expecting MANUAL_BACK pair with an auto-return pilot.
-                _digest(folder, site_templates(), protocol=b"dual-auto-return-v1\0"))
+                # Both pilots must agree on when horizontal motion can begin in ACQUIRE.
+                _digest(folder, site_templates(), protocol=b"dual-coarse-landing-v2\0"))

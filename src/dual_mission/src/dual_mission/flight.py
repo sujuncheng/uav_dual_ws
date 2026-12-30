@@ -113,12 +113,8 @@ class RoundTrip(PrecisionFlight):
         io = self.link
         guide = self.acquire(self.plan.inbound[-1])
 
-        # A fixed solution survives the peer wait and controller handover.
-        def ready():
-            self.check_deadline()
-            return self.at_waypoint() and io.navigation_fresh()
-
-        self.sync.wait("ACQUIRE", ready)
+        # Both vehicles hold their own corrected XY until the joint release.
+        self.sync.wait("ACQUIRE", lambda: self.hold_for_peer(guide))
         self.track(guide)
         self.pad = guide.target.copy()
         self.land_request(guide)

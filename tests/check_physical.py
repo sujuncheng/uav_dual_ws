@@ -309,6 +309,8 @@ def verify_result(site, path, run, controllers=None):
         free, = [i for i, s in enumerate(log) if s.startswith("free yaw at")]
         check(log.index("phase ALIGN") < free < log.index("phase HANDOFF") and
               "invalid free-yaw output" not in log, "Controller did not release yaw while holding XYZ")
+        check(log.index("phase COARSE") < log.index("phase FINE_SAMPLE") < log.index("phase PAD_LOCKED"),
+              "Missing coarse alignment before pad lock")
         check([s for s in log if s in ("phase PAD_LOCKED", "phase ALIGN", "phase DESCEND",
                                        "phase SETTLE", "phase HANDOFF", "phase HOME_LOCKED")] ==
               ["phase PAD_LOCKED", "phase ALIGN", "phase DESCEND", "phase SETTLE",
