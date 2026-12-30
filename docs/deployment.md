@@ -212,7 +212,7 @@ bash start_physical.sh --prepare
 
 程序检查底座档案和外设依赖，启动本机独立 Master 或复用与本机地址一致的空闲实机 Master，然后依次启动底座 LIO 与 MAVROS、控制器、相机、视觉和串口桥。程序检查数据新鲜度、锁桨、地面状态、围栏、定位状态和节点归属，等待对机联检。两机交换专用 `CHECK` 帧，检查来源、档案摘要、时间戳和双向回包。接收时间减发送时间的允许范围为 −50 至 200 ms。**两边均应看到“双向通信通过”**。联检不启动任务、不发布航点、不发舵机命令。通过后在确认落地锁桨的条件下关闭本次启动的进程。
 
-联检同时核实本机 `/mavros/sys_status` 的更新和电池健康标志，确认 `/mavros/set_mode`、`/mavros/cmd/arming` 和 `/mavros/cmd/land` 的服务提供者为本机 MAVROS。`--prepare` 不调用这些服务，无法证明实际飞控会接受再次解锁。请按所用固件和设备配置完成无桨台架验证。
+联检只检查本机 `/mavros/sys_status` 的来源和消息时效。实机任务不单独判断电池标志、电压或剩余电量，起飞前请核对实际电量及飞控告警。自动返航仍须通过 PX4 的解锁检查。联检还会确认 `/mavros/set_mode`、`/mavros/cmd/arming` 和 `/mavros/cmd/land` 的服务提供者为本机 MAVROS。`--prepare` 不调用这些服务，无法证明实际飞控会接受再次解锁。请按所用固件和设备配置完成无桨台架验证。
 
 另行核实外参、返航悬停高度的实际视场、码板识别和落点估计、舵机机械行程、固件回执和飞手接管流程。舵机 ACK 表示协议回执，无法证明机械到位或载荷脱离。按实际固件版本检查 [PX4 解锁与上锁](https://docs.px4.io/main/en/advanced_config/prearm_arm_disarm) 和 [PX4 Offboard](https://docs.px4.io/main/en/flight_modes/offboard) 中的相关行为。联检通过不会自动改变任务授权。
 
@@ -233,7 +233,7 @@ bash start_physical.sh --prepare
 
 | 阶段 | 本机执行的检查和动作 |
 |---|---|
-| `OFFBOARD_BACK` | 在锁桨和地面确认仍有效时，向本机 MAVROS 请求 OFFBOARD。当前已在此模式时不重复请求。必须收到新的 OFFBOARD 状态，随后收到新的 `SYS_STATUS`，确认电池健康、PX4 解锁检查通过。准备条件不满足时最多等待 10 秒，受较短的 `startup_timeout_s` 限制 |
+| `OFFBOARD_BACK` | 在锁桨和地面确认仍有效时，向本机 MAVROS 请求 OFFBOARD。当前已在此模式时不重复请求。必须收到新的 OFFBOARD 状态，随后收到新的 `SYS_STATUS`，确认 PX4 的 `PREARM_CHECK` 通过。准备条件不满足时最多等待 10 秒，受较短的 `startup_timeout_s` 限制 |
 | `SYNC_BACK` | 协调端提出共同的 ROS 解锁时刻，两机复核后回报相同时间。缺少确认、时间不一致或条件撤回时中止 |
 | `ARM_BACK` | 在共同时间到达时复核本地控制器、设备连接、地面、位置、飞控状态与指令时效。各机只向本机 `/mavros/cmd/arming` 发送一次普通解锁请求。错过 100 ms 的发令窗口则中止，不补发 |
 | `BACK_N` | 必须先收到两机本次请求之后的 `armed=true`、OFFBOARD 和控制器 `HOVER/ready`。两机均通过后才发送各自的首个返航航点。确认离地后仍要满足航点稳定与双机间距约束 |
@@ -268,7 +268,7 @@ bash start_physical.sh --prepare
 |---|---|
 | 本机匹配数为零或二 | 用 `ip -4 addr` 对照两台机载电脑的局域网地址，排除误填雷达 IP 或双地址冲突 |
 | 缺少底座档案 | 检查本机 `base_vehicle`、雷达配置、飞控连接、`control.yaml`、`camera/` 和 `servo/servo.yaml`。相对路径以场地目录为准 |
-| `Return readiness unavailable` 或 `PX4 battery unhealthy` | 检查返航 OFFBOARD 心跳、`/mavros/sys_status` 时间戳、电池和飞控的解锁检查报告。禁止跳过飞控检查 |
+| `Return readiness unavailable` | 检查返航 OFFBOARD 心跳、`/mavros/sys_status` 时间戳和飞控的解锁检查报告。若提示 `PX4 PREARM_CHECK`，请核对当前模式下的飞控告警 |
 | `PX4 rejected return arm` 或 `Unconfirmed service` | 立即核实两台飞控实际模式和解锁状态，按现场预案接管。保留双方本轮日志，切勿重发解锁命令 |
 | `Ground handover rejected` 或旧版 `Aircraft moved before both pilots were ready` | 对照地面放行表。新版记录触发项、`map_xyz`、参考 `ref_xy`、`dxy`、三轴合速度、解锁状态、飞控模式和控制器状态。旧版单条报错无法区分触发项 |
 | `Ground readiness not confirmed` | 按每个话题的详情区分未收到消息、更新过期、时间戳无效或当前状态不允许退出。若在 `ABORT` 之后出现，先查看触发中止的第一条报错 |

@@ -6,7 +6,7 @@ from mavros_msgs.srv import CommandBool, SetMode
 import rospy
 
 from precision_mission.link import StopMission, now
-from .aircraft import BATTERY, PREARM_CHECK, call_once
+from .aircraft import PREARM_CHECK, call_once
 from .plan import distance
 
 
@@ -69,8 +69,6 @@ class ReturnLaunch:
         stamp = status.header.stamp.to_sec()
         if stamp <= self.mode_confirmed or not -.08 <= now()-stamp <= 1.3:
             return self._waiting("new SYS_STATUS after OFFBOARD")
-        if not (status.sensors_present & status.sensors_enabled & status.sensors_health & BATTERY):
-            raise StopMission("PX4 battery unhealthy before return")
         if not status.sensors_health & PREARM_CHECK:
             return self._waiting("PX4 PREARM_CHECK")
         self.was_ready = True

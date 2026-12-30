@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
-from mavros_msgs.msg import ExtendedState, State
+from mavros_msgs.msg import ExtendedState, State, SysStatus
 from precision_mission.geometry import camera_rotation, optical_to_flu
 from dual_mission.bootstrap import validation_vehicle
 from precision_mission.link import StopMission
@@ -320,6 +320,42 @@ class TestManualHandover(unittest.TestCase):
 
 
 class TestIdleEvidence(unittest.TestCase):
+    @patch("dual_mission.preflight.rospy.get_time", return_value=100.)
+    @patch("dual_mission.preflight.rospy.Subscriber")
+    def test_ground_check_requires_fresh_status_without_battery_flags(self, subscribe, _now):
+        status = SysStatus(sensors_present=16395, sensors_enabled=81931, sensors_health=52480063,
+                           voltage_battery=36798, battery_remaining=100)
+        status.header.stamp = Time.from_sec(99.9)
+
+        def observe(topic, kind, callback, callback_args, queue_size):
+            msg = kind()
+            if hasattr(msg, "header"):
+                msg.header.stamp = Time.from_sec(99.9)
+            if topic == "/mavros/sys_status":
+                msg = status
+            elif topic == "/mavros/state":
+                msg.connected = True
+            elif topic == "/mavros/extended_state":
+                msg.landed_state = ExtendedState.LANDED_STATE_ON_GROUND
+            elif topic == "/mavros/local_position/pose":
+                msg.header.frame_id = "map"
+            elif topic == "/uav_ctrl/state":
+                msg.data = "WAIT_OFFBOARD"
+            elif topic == "/uav_ctrl/localization_status":
+                msg.data = "OK"
+            elif topic == "/precision/camera_ready":
+                msg.data = True
+            callback(msg, callback_args)
+            return Mock()
+
+        subscribe.side_effect = observe
+        check_idle(timeout=.5)
+        status.voltage_battery = 36902
+        check_idle(timeout=.5)
+        status.header.stamp = Time.from_sec(98.)
+        with self.assertRaisesRegex(RuntimeError, "/mavros/sys_status .*invalid stamp"):
+            check_idle(timeout=0.)
+
     @patch("dual_mission.preflight.rospy.get_time", return_value=100.)
     @patch("dual_mission.preflight.rospy.Subscriber")
     def test_shutdown_distinguishes_fresh_armed_from_missing_messages(self, subscribe, _now):

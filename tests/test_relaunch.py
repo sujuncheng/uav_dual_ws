@@ -100,8 +100,19 @@ class TestAutomaticReturn(unittest.TestCase):
         self.health.sensors_health |= PREARM_CHECK
         self.assertTrue(self.relaunch.can_arm())
         self.health.sensors_health = PREARM_CHECK
-        with self.assertRaisesRegex(StopMission, "battery"):
-            self.relaunch.can_arm()
+        self.assertTrue(self.relaunch.can_arm())
+
+    def test_field_status_requires_only_px4_prearm_after_offboard(self):
+        self.health.sensors_present = 16395
+        self.health.sensors_enabled = 81931
+        self.health.sensors_health = 52480063
+        self.health.voltage_battery = 36798
+        self.health.battery_remaining = 100
+        # The recorded sample was taken before PX4 indicated readiness.
+        self.assertFalse(self.relaunch.can_arm())
+        self.assertFalse(self.io.return_arm_attempted)
+        self.health.sensors_health |= PREARM_CHECK
+        self.assertTrue(self.relaunch.can_arm())
 
     def test_pre_dispatch_ground_and_ownership_veto(self):
         self.commit()

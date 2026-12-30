@@ -191,6 +191,7 @@ class Deployment:
         self.wait("相机、视觉与舵机串口桥", lambda: self.published(
             camera["image_topic"], camera["info_topic"], "/precision/camera_ready",
             "/precision/target", "/uav_servo/ack"), 45)
+        print("[deploy] 外设话题已发布，开始地面预检（飞控、定位和相机就绪，最长 20 秒）")
         check_idle(timeout=20.)
         if check_platform(self.site, self.name) != self.controller:
             raise RuntimeError("本机控制器已变更")

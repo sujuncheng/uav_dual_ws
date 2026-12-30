@@ -9,7 +9,6 @@ import rospy
 from std_msgs.msg import Bool, String
 
 from precision_mission.guard import check_reference_input, verify_graph
-from .aircraft import BATTERY
 from .network import local_master
 from .site import check_controller
 
@@ -89,8 +88,6 @@ def _idle_failure(sample, wall):
         return f"connected={msg.connected} armed={msg.armed} mode={msg.mode}"
     if isinstance(msg, ExtendedState):
         return f"landed_state={msg.landed_state} expected ON_GROUND(1)"
-    if isinstance(msg, SysStatus):
-        return "PX4 battery not present, enabled and healthy"
     if isinstance(msg, PoseStamped):
         p = msg.pose.position
         return f"frame={msg.header.frame_id} xyz=({p.x:.4f},{p.y:.4f},{p.z:.4f})m"
@@ -122,10 +119,9 @@ def check_idle(timeout=10., controller_only=False):
         channels["/mavros/local_position/pose"] = (
             PoseStamped, .35, lambda m: m.header.frame_id == "map" and abs(m.pose.position.z) <= .30)
     else:
-        # Diagnose a missing or incompatible SYS_STATUS before the first takeoff.
-        # Controller-only shutdown must not depend on battery health.
-        channels["/mavros/sys_status"] = (
-            SysStatus, 1.3, lambda m: bool(m.sensors_present & m.sensors_enabled & m.sensors_health & BATTERY))
+        # Check the stream needed for automatic return. PX4's mode-specific
+        # PREARM_CHECK is evaluated only after the new OFFBOARD confirmation.
+        channels["/mavros/sys_status"] = (SysStatus, 1.3, lambda _: True)
     seen = {}
 
     def observe(msg, topic):
