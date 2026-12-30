@@ -7,11 +7,26 @@ from .msg import Progress, Step
 from .plan import stages
 
 
+def order_window(msg, local_time, remote):
+    """Earliest/latest possible time since execution, and an upper bound on message age."""
+    if remote:
+        # The order was sent after the echoed progress. Pair each subtraction
+        # within one clock. Never infer an absolute offset or a symmetric link.
+        age = local_time-msg.uav2_stamp.to_sec()
+        earliest = (msg.header.stamp-msg.execute_at).to_sec()
+        return earliest, earliest+age, age
+    delta = local_time-msg.execute_at.to_sec()
+    return delta, delta, local_time-msg.header.stamp.to_sec()
+
+
 class Channel:
+    remote = False
+
     def __init__(self, name, run_id, route, cfg, fault):
         self.name = name
         self.run_id = run_id
         self.steps = stages(route)
+        self.remote = name == "uav2" and route.vehicle["environment"] == "physical"
         self.delivery = route.outbound[-1][:2] if route.vehicle["environment"] == "physical" else ()
         self.step = 0
         self.timeout = cfg["heartbeat_timeout_s"]
@@ -30,7 +45,7 @@ class Channel:
 
     def receive(self, msg):
         if msg.run_id == self.run_id and msg._connection_header.get("callerid") == "/leader":
-            if self.inbox is None or msg.header.stamp >= self.inbox[1].header.stamp:
+            if self.inbox is None or msg.header.stamp > self.inbox[1].header.stamp:
                 self.inbox = (time.monotonic(), msg)
 
     def start(self, timeout=45.):
@@ -50,6 +65,8 @@ class Channel:
         io = self.link
         report = Progress(run_id=self.run_id, vehicle=self.name, step=self.step,
                           stage=self.stage, ready=ready, error=error)
+        if self.remote and self.inbox is not None:
+            report.leader_stamp = self.inbox[1].header.stamp
         if self.stage == "PREPARE":
             report.delivery_xy_m = self.delivery
         if self.stage.startswith("SYNC_"):
@@ -71,8 +88,10 @@ class Channel:
         if rospy.is_shutdown():
             raise StopMission("ROS shutdown")
         received, msg = self.inbox
+        stamp = msg.uav2_stamp if self.remote else msg.header.stamp
+        first_contact = self.remote and self.step == msg.step == 0 and not stamp
         if (time.monotonic()-received > self.timeout or
-                not -.05 <= now()-msg.header.stamp.to_sec() <= self.timeout):
+                (not first_contact and not -.05 <= now()-stamp.to_sec() <= self.timeout)):
             raise StopMission("Leader heartbeat expired")
         if msg.abort_reason:
             raise StopMission("Leader aborted: " + msg.abort_reason)
@@ -98,14 +117,13 @@ class Channel:
                 if msg.step > self.step:
                     if not ready or not previously_ready:
                         raise StopMission("Readiness withdrawn at "+self.stage)
-                    delta = now()-msg.execute_at.to_sec()
+                    earliest, latest, age = order_window(msg, now(), self.remote)
                     if msg.stage.startswith("SYNC_"):
-                        if delta > -.10:
+                        if latest > -.10:
                             raise StopMission("Late arming proposal")
                         self.scheduled = msg.execute_at
-                    if delta >= 0 or msg.stage.startswith("SYNC_"):
-                        if msg.stage.startswith("ARM_") and (delta > .10 or
-                                now()-msg.header.stamp.to_sec() > .10):
+                    if earliest >= 0 or msg.stage.startswith("SYNC_"):
+                        if msg.stage.startswith("ARM_") and (latest > .10 or age > .10):
                             raise StopMission("Missed synchronized arming time")
                         self.step = msg.step
                         self.publish()

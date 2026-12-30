@@ -136,7 +136,7 @@ class TestSite(unittest.TestCase):
         for name in NAMES:
             packet = Progress(vehicle=name, run_id="run", stage="PREPARE", ready=True, pose_valid=True,
                               delivery_xy_m=endpoints[name])
-            packet.header.stamp = Time.from_sec(1.)
+            packet.leader_stamp = packet.header.stamp = Time.from_sec(1.)
             gate.accept(name, packet, 1., 10.)
         with self.assertRaisesRegex(Abort, "delivery leg"):
             gate.update(1., 10.)
@@ -268,7 +268,7 @@ class TestSite(unittest.TestCase):
             t = 1.0+i*.1
             for name in NAMES:
                 msg = Progress(vehicle=name, run_id="trial", step=b.step, stage=b.stage, ready=True, pose_valid=True)
-                msg.header.stamp = Time.from_sec(t)
+                msg.leader_stamp = msg.header.stamp = Time.from_sec(t)
                 b.accept(name, msg, t, t+9.)
             b.update(t, t+9.)
             if t < 1.+site.cfg["relaunch_delay_s"]:
@@ -362,7 +362,7 @@ class TestManualHandover(unittest.TestCase):
             for name, ready in zip(NAMES, (self.io.manual_ready(), offset >= 1.327)):
                 m = Progress(vehicle=name, run_id="run", step=gate.step, stage="MANUAL_OUT",
                              ready=ready, pose_valid=True)
-                m.header.stamp = Time.from_sec(t)
+                m.leader_stamp = m.header.stamp = Time.from_sec(t)
                 if name == "uav1":
                     m.local_position.x, m.local_position.y, m.local_position.z = self.io.telemetry.return_value[0].xyz
                 self.assertTrue(gate.accept(name, m, t, 100.+offset))

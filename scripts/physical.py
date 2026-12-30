@@ -18,6 +18,8 @@ def parse():
             ("init", "创建新场地参数，不覆盖已有目录"),
             ("network", "只检查网卡与机号，显示 ROS 网络，不访问设备"),
             ("validate", "离线检查两机任务与外设参数"),
+            ("status", "只读检查本机 ROS 与上一轮启动器的进程归属"),
+            ("cleanup", "仅在确认落地锁桨后回收本机上轮遗留底座，不启动新任务"),
             ("prepare", "启动本机平台并与对机联检，通过后退出，不启动任务"),
             ("start", "启动本机平台与双机任务。首次手动，投放后自动解锁返航（默认）"),
             ("leader", "分步调试用，仅在 uav1 运行协调节点")):
@@ -99,6 +101,9 @@ def main():
             print("[physical] 仅核对本机底座。对机围栏和投放补偿后的末段间距将在两机联检时核对。")
         print("离线任务配置检查通过。未连接 ROS，未核实设备或授权飞行。")
         return 0
+    if args.mode in ("status", "cleanup"):
+        from dual_mission.recovery import recover
+        return recover(site, name, inspect_only=args.mode == "status")
     if args.mode == "start" or args.pilot:
         print("[physical] 首次起飞由飞手确认。投放闭合并通过双机检查后会自动解锁返航，"
               "请保持投放区无人。返航首点高度 %.2f m，投放后最短等待 %.2f s。" %

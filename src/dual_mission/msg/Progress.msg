@@ -1,5 +1,7 @@
 # Readiness is a revocable condition, never a latched arrival event.
 std_msgs/Header header
+# The last Step seen by this pilot, in the leader's clock.
+time leader_stamp
 string run_id
 uint32 step
 string stage

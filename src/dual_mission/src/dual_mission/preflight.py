@@ -97,7 +97,7 @@ def _idle_failure(sample, wall):
     return f"value={msg.data}"
 
 
-def check_idle(timeout=10., controller_only=False):
+def idle_channels(controller_only):
     channels = {
         "/mavros/state": (State, 2.5, lambda m: m.connected and not m.armed),
         "/mavros/extended_state": (ExtendedState, 1.3,
@@ -122,6 +122,11 @@ def check_idle(timeout=10., controller_only=False):
         # Check the stream needed for automatic return. PX4's mode-specific
         # PREARM_CHECK is evaluated only after the new OFFBOARD confirmation.
         channels["/mavros/sys_status"] = (SysStatus, 1.3, lambda _: True)
+    return channels
+
+
+def check_idle(timeout=10., controller_only=False):
+    channels = idle_channels(controller_only)
     seen = {}
 
     def observe(msg, topic):

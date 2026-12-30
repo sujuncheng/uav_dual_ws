@@ -28,6 +28,7 @@ class TestAutomaticReturn(unittest.TestCase):
         io.data, io._pose_lock, io.last_reference = {}, threading.Lock(), None
         io.env, io.site, io.ctrl, io.sync = "physical", Mock(), Mock(), Mock()
         io.sync.stage, io.sync.name = "OFFBOARD_BACK", "uav2"
+        io.sync.remote = False
         io.controller_uri = "http://localhost:33991"
         io.verify_ownership = Mock(return_value=io.controller_uri)
         io.monitor_ground, io.ground_fault, io.return_arm_attempted = True, None, False
@@ -159,6 +160,21 @@ class TestAutomaticReturn(unittest.TestCase):
         with self.assertRaisesRegex(StopMission, "withdrawn"):
             self.relaunch._dispatch()
         self.assertFalse(self.io.return_arm_attempted)
+
+    def test_remote_dispatch_uses_leader_release_and_own_echo(self):
+        order = self.commit()
+        self.io.sync.remote = True
+        self.io.sync.scheduled = order.execute_at = Time.from_sec(13.)
+        for release, echo in ((12.999, 9.98), (13.02, 9.90), (13.02, 10.01)):
+            order.header.stamp = Time.from_sec(release)
+            order.uav2_stamp = Time.from_sec(echo)
+            with self.assertRaisesRegex(StopMission, "window"):
+                self.relaunch._dispatch()
+            self.assertFalse(self.io.return_arm_attempted)
+        order.uav2_stamp = Time.from_sec(9.97)
+        self.relaunch._dispatch()
+        self.assertTrue(self.io.return_arm_attempted)
+        self.assertEqual(self.relaunch.arm_sent, 10.)
 
     def test_once_dispatched_takeoff_is_expected_but_requires_new_feedback(self):
         self.commit()

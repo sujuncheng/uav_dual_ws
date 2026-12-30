@@ -195,10 +195,14 @@ bash start_vision.sh --view
 |---|---|
 | 仅检查网卡与机号，不接触设备 | `bash start_physical.sh --network` |
 | 离线校验共享任务和本机底座档案 | `bash start_physical.sh --validate`，开发机可加 `--local uav1` 或 `--local uav2` |
+| 只读核对本机旧进程归属 | `bash start_physical.sh --status` |
+| 确认双机落地锁桨且任务停止后，仅回收本机上轮遗留进程 | `bash start_physical.sh --cleanup` |
 | 无桨联检，接入设备，不进入任务 | `bash start_physical.sh --prepare` |
 | 完成实机验收并在两机授权后的正式入口 | `bash start_physical.sh` |
 
-默认场地为 `config/local/physical`，其他场地可在命令末尾传入目录。升级时两机须同时更新，旧协议不能混用。旧版场地文件缺少 `manual_takeoff` 时自动采用[首次起飞交接默认值](docs/deployment.md#首次起飞的交接范围)，`--validate` 可核对实际生效上限。启动后会初始化闭合舵机。飞手只在 `MANUAL_OUT` 确认首次起飞。允许飞控报告正常起飞过渡，两机都到达垂直首点并确认离地后才开始水平飞行。之后的 `RESTART → OFFBOARD_BACK → SYNC_BACK → ARM_BACK` 由程序完成，不再等待第二次操作。开发机使用 `bash tests/run_physical_mock.sh --auto` 可在隔离网络中验证全流程。
+默认场地为 `config/local/physical`，其他场地可在命令末尾传入目录。两端须同时更新并用 `bash build.sh` 重新编译 `Step` 和 `Progress` 消息。双机通过回传时间戳核对通信，不要求两台系统时钟严格一致。正常启动和 `--prepare` 会先核实并尝试回收本机上一轮遗留的底座，详见[上轮进程处理](docs/deployment.md#上轮进程处理)。
+
+旧版场地文件缺少 `manual_takeoff` 时自动采用[首次起飞交接默认值](docs/deployment.md#首次起飞的交接范围)，`--validate` 可核对实际生效上限。启动后会初始化闭合舵机。飞手只在 `MANUAL_OUT` 确认首次起飞。允许飞控报告正常起飞过渡，两机都到达垂直首点并确认离地后才开始水平飞行。之后的 `RESTART → OFFBOARD_BACK → SYNC_BACK → ARM_BACK` 由程序完成，不再等待第二次操作。开发机使用 `bash tests/run_physical_mock.sh --auto` 可在隔离网络中验证全流程。
 
 ## 仿真首次搭建
 

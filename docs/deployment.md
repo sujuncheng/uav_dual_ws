@@ -11,11 +11,11 @@ bash start_physical.sh
 
 ## 1. 每台电脑只构建两个工作空间
 
-使用 Ubuntu 20.04 和 ROS Noetic。先按底座仓库的 `docs/localization.md` 安装 Livox SDK、MAVROS 及雷达依赖。双机项目还用到带 ArUco 的 OpenCV、NumPy、PyYAML、iproute2 和 rosserial 串口桥。两台电脑使用相同版本代码与固件协议，并检查相机、飞控和舵机串口的设备权限。
+使用 Ubuntu 20.04 和 ROS Noetic。先按底座仓库的 `docs/localization.md` 安装 Livox SDK、MAVROS 及雷达依赖。双机项目还用到带 ArUco 的 OpenCV、NumPy、PyYAML、psutil、iproute2 和 rosserial 串口桥。两台电脑使用相同版本代码与固件协议，并检查相机、飞控和舵机串口的设备权限。
 
 ```bash
 # 缺少运行依赖时安装
-sudo apt install python3-yaml iproute2 util-linux ros-noetic-rosserial-python
+sudo apt install python3-yaml python3-psutil iproute2 util-linux ros-noetic-rosserial-python
 # 以下用于新机。旧版有 7 个场地文件时，请先按第 2 节迁移
 (cd ~/uav_dual_ws && bash init_local_config.sh && bash init_local_config.sh --show)
 (cd ~/uav_base_ws && bash build.sh full)  # 含舵机档案、飞控连接读取与连续位置参考的版本
@@ -24,7 +24,20 @@ sudo apt install python3-yaml iproute2 util-linux ros-noetic-rosserial-python
 
 若底座不在 `~/uav_base_ws`，在初始化和构建双机项目前设置 `UAV_BASE_WS`，例如 `export UAV_BASE_WS=/opt/uav_base_ws`。该变量用于查找控制器模板和编译依赖。各机的实测标定路径仍由 `team.yaml` 中的 `base_vehicle` 决定。运行时从编译后的环境定位底座，请保留底座源码与启动脚本。识别节点、视觉校位算法、消息、模型、外设入口均随本仓库部署。实机无需启动 Gazebo 或 PX4 SITL。
 
-两机需先更新底座，再更新双机工作空间。底座提供 `uav_bringup.profile`、`uav_servo.configuration` 和 `/uav_ctrl/cmd_pose_ref`。本版 `dual_mission/Progress` 增加 `delivery_xy_m`，用于校验投放口补偿后的飞行路径。较早版本的 `precision_vision/LandingTarget` 还增加了 `corners_px`。请重新编译两端代码及使用这些消息的外部程序，并在新终端加载环境。
+本次从上一版升级只需更新双机工作空间。新机请先构建底座，再构建双机工作空间。底座提供 `uav_bringup.profile`、`uav_servo.configuration` 和 `/uav_ctrl/cmd_pose_ref`。本版 `dual_mission/Step` 和 `dual_mission/Progress` 分别增加 `uav2_stamp` 和 `leader_stamp`。两端都要重新编译，包括使用这两种消息的外部节点。相同场地的 `profile` 会随协议版本变化，两机更新后仍应一致。沿用现有 5 份场地文件，无需为此次协议更新重新初始化。
+
+### 从上一版更新
+
+确认双机已落地锁桨、任务已停止，先保存本轮日志。使用单独的终端在两台机载电脑各执行一次。
+
+```bash
+cd ~/uav_dual_ws
+git pull --ff-only
+python3 -c 'import psutil' || sudo apt install python3-psutil
+bash build.sh -j4
+```
+
+若旧进程占用编译锁，先按[上轮进程处理](#上轮进程处理)核对。仍有上一版 `devel/setup.bash` 时，更新源码后即可用 `--status` 和 `--cleanup` 处理遗留底座，再重新编译。请勿删除锁文件。更新完成后，在新终端进行第 3 节的无桨联检。
 
 ## 2. 建立场地档案
 
@@ -207,7 +220,7 @@ manual_takeoff:
 
 ## 3. 先检查网络，再做无桨联检
 
-两机接入同一个受控局域网，允许双向 TCPROS、XML-RPC 动态端口和 11311 端口通信。确保系统时钟同步，飞行过程中避免时钟跳变。每台机载电脑执行相同的检查命令。
+两机接入同一个受控局域网，允许双向 TCPROS、XML-RPC 动态端口和 11311 端口通信。两机之间允许固定时差，无需为联检手工对时。每台机器的本地时钟仍需稳定，运行过程中避免跳变。每台机载电脑执行相同的检查命令。
 
 ```bash
 cd ~/uav_dual_ws
@@ -225,7 +238,9 @@ bash start_physical.sh --validate
 bash start_physical.sh --prepare
 ```
 
-程序检查底座档案和外设依赖，启动本机独立 Master 或复用与本机地址一致的空闲实机 Master，然后依次启动底座 LIO 与 MAVROS、控制器、相机、视觉和串口桥。程序检查数据新鲜度、锁桨、地面状态、围栏、定位状态和节点归属，等待对机联检。两机交换专用 `CHECK` 帧，检查来源、档案摘要、时间戳和双向回包。每台机至少收取 20 个有效帧，接收时间减发送时间的允许范围为 −50 至 200 ms。联检会跳过偶发迟到或重复的帧，跳过的帧不能决定任务批次或充当有效确认。连续 3 帧异常、时钟倒退、明显超前或超过心跳时限时停止。飞行中的心跳和同步解锁使用各自的时限。**两边均应看到“双向通信通过”**。联检不启动任务、不发布航点、不发舵机命令。通过后在确认落地锁桨的条件下关闭本次启动的进程。
+程序检查底座档案和外设依赖，启动本机独立 Master 或复用与本机地址一致的空闲实机 Master，然后依次启动底座 LIO 与 MAVROS、控制器、相机、视觉和串口桥。程序检查数据新鲜度、锁桨、地面状态、围栏、定位状态和节点归属，等待对机联检。两机交换专用 `CHECK` 帧，核对机号、模式、任务摘要和投放航段。**两边均应看到“双向通信通过”**。联检不启动任务、不发布航点、不发舵机命令。通过后在确认落地锁桨的条件下关闭本次启动的进程。
+
+每台机器把收到的对方消息时间戳原样回传。发送方用本机单调时钟核对往返耗时，重复、乱序和过期回执不计数。双方开始确认后，至少再等 0.5 秒，并收到相隔至少 0.2 秒的有效回执。联检阶段短暂断流会在原启动期限内重新等待。对方重启 Master 时，允许重新注册本轮联检话题。正式飞行中的失联仍会中止任务。
 
 联检只检查本机 `/mavros/sys_status` 的来源和消息时效。实机任务不单独判断电池标志、电压或剩余电量，起飞前请核对实际电量及飞控告警。自动返航仍须通过 PX4 的解锁检查。联检还会确认 `/mavros/set_mode`、`/mavros/cmd/arming` 和 `/mavros/cmd/land` 的服务提供者为本机 MAVROS。`--prepare` 不调用这些服务，无法证明实际飞控会接受再次解锁。请按所用固件和设备配置完成无桨台架验证。
 
@@ -256,8 +271,8 @@ bash start_physical.sh --prepare
 | 阶段 | 本机执行的检查和动作 |
 |---|---|
 | `OFFBOARD_BACK` | 在锁桨和地面确认仍有效时，向本机 MAVROS 请求 OFFBOARD。当前已在此模式时不重复请求。必须收到新的 OFFBOARD 状态，随后收到新的 `SYS_STATUS`，确认 PX4 的 `PREARM_CHECK` 通过。准备条件不满足时最多等待 10 秒，受较短的 `startup_timeout_s` 限制 |
-| `SYNC_BACK` | 协调端提出共同的 ROS 解锁时刻，两机复核后回报相同时间。缺少确认、时间不一致或条件撤回时中止 |
-| `ARM_BACK` | 在共同时间到达时复核本地控制器、设备连接、地面、位置、飞控状态与指令时效。各机只向本机 `/mavros/cmd/arming` 发送一次普通解锁请求。错过 100 ms 的发令窗口则中止，不补发 |
+| `SYNC_BACK` | 协调端按 1 号机时钟提出解锁时刻，两机复核后回报同一个时刻。缺少确认、时间不一致或条件撤回时中止 |
+| `ARM_BACK` | 1 号机按本机时钟等待，2 号机等待协调端在约定时刻或之后发出的新指令，并用本机回执估计时延上界。两机发令前复核本地控制器、设备连接、地面、位置、飞控状态和指令时效。各机只向本机 `/mavros/cmd/arming` 发送一次普通解锁请求。错过 100 ms 的发令窗口则中止，不补发 |
 | `BACK_N` | 必须先收到两机本次请求之后的 `armed=true`、OFFBOARD 和控制器 `HOVER/ready`。两机均通过后才发送各自的首个返航航点。确认离地后仍要满足航点稳定与双机间距约束 |
 
 正常流程中，飞手只在 `MANUAL_OUT` 确认首次起飞。控制器 `HOVER` 表示具备位置保持能力，不能单凭这个状态确认已经起飞。旧版 `MANUAL_BACK` 已移除。
@@ -284,7 +299,24 @@ bash start_physical.sh --prepare
 
 每机用本机 `servo/servo.yaml` 中的 `position_flu_m` 和目标偏航计算补偿后的机体终点，在本机围栏内检查所有航点。联检 `CHECK` 及放行前的 `PREPARE` 通过原进度消息的 `delivery_xy_m` 传递终点 XY。协调机按两机原点换算到场地坐标，检查两条末段的最小水平间距，缺失或冲突时不放行。分步启动也执行这项检查。
 
+实机飞行同样使用往返回执判断对方消息是否新鲜。`leader_stamp` 与协调机本地时间比较，`uav2_stamp` 与 2 号机本地时间比较。航点回执与该机发送进度的时间在同一个时钟下核对。旧阶段的消息只能更新通信回执或传递中止，不能把上一阶段的就绪状态带到下一步。
+
 1 号机的 `/uav1/progress` 仅在本机使用。两机的 MAVROS、控制器、定位、图像和舵机接口保留底座本地名称。不额外同步控制服务或整个 ROS 图。参数摘要用于发现配置差异，不提供网络身份认证。
+
+### 上轮进程处理
+
+任务中止后，若无法确认落地锁桨，启动器会保留底座供飞手接管。此时再次看到 `Node already registered on ROS master: /mavros`，只能说明本机 Master 已登记该节点。先核实两机实际状态和原终端。**未确认双机安全落地、锁桨且任务停止前，不要回收进程或重启。**
+
+```bash
+bash start_physical.sh --status   # 只读检查本机注册和启动日志归属，不判断是否落地
+bash start_physical.sh --cleanup  # 仅处理本机上一轮遗留底座，处理后退出
+```
+
+- 正常启动和 `--prepare` 发现已有 Master 时，会自动执行相同的回收流程。无需每轮手动清理。它不会续飞之前的任务。
+- 回收使用本机的启动锁、ROS 节点所属进程、启动命令和 `logs/deploy_<机号>_*/` 日志文件核实归属，并重新订阅本机 MAVROS 的连接、锁桨、地面、位姿和速度数据。每次停止设备前都会复查。仅对已核实的上一轮启动器发送 `SIGINT`，先外设和控制器，再定位、雷达和 MAVROS，最后处理同轮启动的 roscore。留存原日志。
+- 其他终端的飞行任务、手动启动的 MAVROS 和外部 Master 不会被强行关闭。若节点无法响应、归属混杂、地面状态不明或进程未退出，程序保留剩余进程并报告原因。先查原终端及启动目录，确认可停机后由原启动者正常退出。避免按进程名批量结束 ROS 进程。
+
+### 常见提示
 
 | 提示或场景 | 处理 |
 |---|---|
@@ -302,8 +334,8 @@ bash start_physical.sh --prepare
 | `Lost POSE_REF` 或 `Position reference stream interrupted` | 检查 `/uav_ctrl/state`、`/uav_ctrl/ready`、`/uav_ctrl/cmd_pose_ref` 的时间戳与本机日志。控制器持权且定位正常时，断流超过 `min(0.30, pose_timeout)` 秒会保持当前位置。任务中止，飞手核实两机状态并接管，不自动恢复旧参考 |
 | 锁点后下降中止 | 检查 `localization_status`、位姿与速度时效、板心 XY 误差、围栏、协同心跳及控制器状态。若码板发生移动或定位原点改变，由飞手接管 |
 | 已有节点、仿真时钟、Master 地址不一致 | 确认现有任务状态，检查本机 11311 的使用者。不要混跑分步调试和自动入口 |
-| 等待配对或时间戳异常 | 检查两机是否都已启动同一种模式、网络双向可达、时钟同步及两侧配置摘要 |
-| 任务中断或 Ctrl+C | 飞手核实实际状态并接管。终端退出不代表已经落地。程序无法确认地面锁桨时保留仍运行的平台进程并打印 PID，核实安全后人工处理 |
+| 双机联检超时 | 对照两机的版本和 `profile`。确认都已重新编译、启动同一种模式且两个方向均可通信。若出现旧版 `Peer clock or link invalid`，核对实际加载的工作空间和版本 |
+| 任务中断或 Ctrl+C | 飞手核实实际状态并接管。终端退出不代表已经落地。程序无法确认地面锁桨时保留仍运行的平台进程并打印 PID，确认落地锁桨且任务停止后可用 `--status` 和 `--cleanup` |
 
 本机进程日志和底座运行副本在 `logs/deploy_<机号>_<随机后缀>/`。其中 `mavros.log`、`livox.log` 和 `lio.log` 分别记录通信、雷达驱动和定位。使用 `session` 中的批次号匹配两机日志。1 号机的 `logs/physical_leader/<批次>_<摘要>/events.jsonl` 记录协调事件。pilot 捕获任务异常后，即使 ROS 已退出或暂停请求失败，仍会尝试将最早的原因另存为本机 `logs/physical_<机号>/<批次>_<摘要>/abort.txt`。如需还原实际起升和模式变化，保留同批次的 `controller.log`、`mavros.log`、飞控日志及已有的 ROS bag。
 

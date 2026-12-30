@@ -6,6 +6,7 @@ import rospy
 
 from precision_mission.link import StopMission, now
 from .aircraft import PREARM_CHECK, TAKEOFF_STATES, call_once
+from .channel import order_window
 from .plan import distance
 
 
@@ -84,9 +85,9 @@ class ReturnLaunch:
             raise StopMission("Return readiness withdrawn before dispatch")
         order = self.sync.guard()
         stamp = now()
+        earliest, latest, age = order_window(order, stamp, self.sync.remote)
         if (order.stage != "ARM_BACK" or order.execute_at != self.sync.scheduled
-                or not 0. <= stamp-order.execute_at.to_sec() <= .10
-                or not -.05 <= stamp-order.header.stamp.to_sec() <= .10 or io.ground_fault):
+                or not 0. <= earliest <= latest <= .10 or not -.05 <= age <= .10 or io.ground_fault):
             raise StopMission("Invalid or missed joint return arm window")
         io.return_arm_attempted = True
         self.arm_sent, self.sent_wall = stamp, time.monotonic()
@@ -125,7 +126,7 @@ class ReturnLaunch:
                 raise StopMission("Return OFFBOARD request rejected")
         self.sync.wait("OFFBOARD_BACK", self.can_arm)
         io.phase("SYNC_BACK")
-        rospy.logwarn("[%s] 双机已确认返航准备，计划解锁时刻 %.3f，目标高度 %.2f m",
+        rospy.logwarn("[%s] 双机已确认返航准备，计划解锁时刻（1 号机时间）%.3f，目标高度 %.2f m",
                       self.sync.name, self.sync.scheduled.to_sec(), io.route.target[2])
         self.sync.wait("SYNC_BACK", self.can_arm)
         io.phase("ARM_BACK")

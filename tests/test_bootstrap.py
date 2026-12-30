@@ -136,7 +136,8 @@ class TestManagedDeployment(unittest.TestCase):
                 app.master_ready()
             self.assertTrue(app.master_ready())
 
-    def test_deploy_keeps_first_error_when_ground_cleanup_fails(self):
+    @patch("dual_mission.deployment.recover_before_start")
+    def test_deploy_keeps_first_error_when_ground_cleanup_fails(self, _recover):
         with patch("dual_mission.deployment.Deployment") as supervisor, \
                 patch("dual_mission.deployment.signal.signal"), patch("sys.stderr", io.StringIO()) as err, \
                 patch("dual_mission.deployment.Path", return_value=self.root):

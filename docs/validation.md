@@ -2,6 +2,14 @@
 
 使用 WSL2 Ubuntu 20.04、ROS Noetic、MAVROS 1.20.1、PX4 `8e658a6e2d`、Gazebo Classic 11.15.1 和 OpenCV 4.13.0。PX4 SITL 使用仿真时钟，隔离实机接口测试使用主机时钟。以下数据来自指定配置，每次运行的误差和时序会有变化。
 
+## 双机时差和重复启动的离线回归
+
+本版通过 Catkin 编译和 `bash tests/run_offline.sh`。本轮未运行 Gazebo、PX4 SITL、模拟实机脚本或真实设备。下列测试不能验证现场无线链路、实机发令时差、驱动退出或物理落地状态。
+
+- [双机联检](../tests/test_pair.py)在内存中交换序列化的 `Step` 和 `Progress`，复现两机时差 60 ms，核对诊断和正式配对的批次。覆盖单向通信、重复和乱序、旧回执、短时断流与对方 Master 更换。
+- [协同时序](../tests/test_peer_timing.py)与[返航交接](../tests/test_relaunch.py)覆盖正负时差、真实阶段切换逻辑、过期回执、就绪撤回、过早和超时的返航授权。本轮没有调用飞控服务。
+- [重复启动](../tests/test_recovery.py)通过临时的休眠子进程检查 Linux 进程身份、日志归属和退出信号。用离线数据核对落地锁桨、来源变化、遥测中断、活动任务、外部进程和启动锁。未向真实 ROS 进程发送信号。
+
 ## 首次起飞交接与异常时序的离线回归
 
 本轮只做了 Catkin 编译与 `bash tests/run_offline.sh` 离线检查。下面的既有台架与 SITL 数据来自此前版本。本次未启动仿真、飞控或真实外设。

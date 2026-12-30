@@ -17,6 +17,7 @@ class Barrier:
         self.reports = {}
         self.last_goals = {}
         self.current_goals = {}
+        self.uav2_stamp = None
         self.together = self.released = None
         self.start_wall = self.last_clock_wall = wall
         self.start = self.clock = self.execute_at = now
@@ -28,21 +29,28 @@ class Barrier:
     def accept(self, name, report, now, wall):
         if name not in NAMES or report.run_id != self.run_id or report.vehicle != name:
             return False
+        remote = self.physical and name == "uav2"
+        # A remote pilot echoes our own clock. Its original header and goal
+        # stay in the pilot's clock, including when it is a few seconds ahead.
+        stamp = (report.leader_stamp if remote else report.header.stamp).to_sec()
+        if not (report.header.stamp and 0 < stamp and -.05 <= now-stamp <= self.cfg["heartbeat_timeout_s"]):
+            return False
+        if remote:
+            # During the scheduled SYNC -> ARM transition pilots keep reporting
+            # SYNC until execution. Echo those packets without reusing readiness.
+            if self.uav2_stamp is not None and report.header.stamp <= self.uav2_stamp:
+                return False
+            self.uav2_stamp = report.header.stamp
         if report.step < self.step:
             # A pilot may veto a transition before consuming the new order.
             # Propagate that fresh error immediately, but never reuse old readiness.
-            if (report.step == self.step-1
-                    and report.stage == self.steps[report.step] and report.error
-                    and -.05 <= now-report.header.stamp.to_sec() <= self.cfg["heartbeat_timeout_s"]):
+            if report.step == self.step-1 and report.stage == self.steps[report.step] and report.error:
                 raise Abort("%s %s: %s" % (name, report.stage, report.error))
             return False
         if report.step != self.step or report.stage != self.stage:
             raise Abort("Unexpected %s step or stage" % name)
-        stamp = report.header.stamp.to_sec()
-        if not (0 < stamp and -0.05 <= now-stamp <= self.cfg["heartbeat_timeout_s"]):
-            return False
         old = self.reports.get(name)
-        if old and stamp <= old[0]:
+        if old and report.header.stamp <= old[2].header.stamp:
             return False
         if report.error:
             raise Abort("%s %s: %s" % (name, self.stage, report.error))
@@ -51,7 +59,7 @@ class Barrier:
                 raise Abort(name+" acknowledged a different arming time")
         if self.stage.startswith(("OUT_", "BACK_")) and report.ready:
             goal = report.goal_stamp.to_sec()
-            if not goal or goal <= self.last_goals.get(name, 0.) or goal > stamp+.05:
+            if not goal or goal <= self.last_goals.get(name, 0.) or goal > report.header.stamp.to_sec()+.05:
                 raise Abort("Arrival without a fresh goal stamp")
             if self.current_goals.setdefault(name, goal) != goal:
                 raise Abort("Changed goal while at a waypoint barrier")

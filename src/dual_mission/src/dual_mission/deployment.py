@@ -1,4 +1,5 @@
 """Supervise only the local aircraft. The pilot alone owns flight and servo commands."""
+from contextlib import contextmanager
 import fcntl
 import json
 from pathlib import Path
@@ -333,6 +334,28 @@ class Deployment:
                 rospy.signal_shutdown("Local deployment finished")
 
 
+@contextmanager
+def deployment_lock(name):
+    """A cleanup and a launch must never manage the same aircraft concurrently."""
+    with (Path("logs")/("deploy_"+name+".lock")).open("a") as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError as exc:
+            raise RuntimeError(name+" 已有实机启动器或回收操作正在运行，请先核对原终端") from exc
+        yield
+
+
+def recover_before_start(site, name):
+    # Recovery uses a short-lived ROS node. Keep it separate so this process
+    # can subsequently start and bind to a fresh master and /run_id.
+    if not master_port(site.team[name]["ip"]):
+        return
+    result = subprocess.run([sys.executable, "scripts/physical.py", "--cleanup",
+                             "--expected-profile", site.fingerprint(name), site.folder])
+    if result.returncode:
+        raise RuntimeError("旧 ROS 环境未能安全回收，未启动本轮任务。可用 bash start_physical.sh --status 核对")
+
+
 def deploy(site, name, prepare=False):
     if not prepare:
         site.require_verified()
@@ -340,8 +363,8 @@ def deploy(site, name, prepare=False):
     def interrupt(_signal, _frame):
         raise KeyboardInterrupt
 
-    with (Path("logs")/("deploy_"+name+".lock")).open("a") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    recover_before_start(site, name)
+    with deployment_lock(name):
         app = Deployment(site, name)
         for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
             signal.signal(sig, interrupt)

@@ -30,6 +30,8 @@ def coordinate(run, cfg, routes, pub):
     def announce(reason=""):
         msg = Step(run_id=run.name, step=gate.step, stage=gate.stage, abort_reason=reason,
                    execute_at=rospy.Time.from_sec(gate.execute_at))
+        if gate.uav2_stamp is not None:
+            msg.uav2_stamp = gate.uav2_stamp
         msg.header.stamp = rospy.Time.now()
         pub.publish(msg)
 
