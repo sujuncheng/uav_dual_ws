@@ -7,7 +7,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 import numpy as np
-from mavros_msgs.msg import State
+from mavros_msgs.msg import ExtendedState, State
 from precision_mission.geometry import camera_rotation, optical_to_flu
 from dual_mission.bootstrap import validation_vehicle
 from precision_mission.link import StopMission
@@ -19,6 +19,7 @@ from dual_mission.manual import PhysicalAircraft
 from dual_mission.msg import Progress
 from dual_mission.network import EXPORTS, local_master
 from dual_mission.plan import NAMES, check_delivery, stages
+from dual_mission.preflight import check_idle
 from dual_mission.site import create_site, load_site
 
 
@@ -223,12 +224,13 @@ class TestSite(unittest.TestCase):
                 load_site(self.folder)
             (self.folder/file).write_text(original)
 
-    def test_no_sitl_arming_or_sitl_master(self):
+    def test_manual_out_and_joint_automatic_return_with_separate_masters(self):
         site = load_site(self.folder)
         steps = stages(site.routes["uav1"])
         self.assertEqual(steps[1], "MANUAL_OUT")
-        self.assertEqual(steps[steps.index("RESTART")+1], "MANUAL_BACK")
-        self.assertFalse(any(s.startswith(("ARM_", "SYNC_", "OFFBOARD_")) for s in steps))
+        launch = steps.index("RESTART") + 1
+        self.assertEqual(steps[launch:launch+4], ["OFFBOARD_BACK", "SYNC_BACK", "ARM_BACK", "BACK_4"])
+        self.assertFalse(set(steps).intersection({"MANUAL_BACK", "ARM_OUT", "SYNC_OUT", "OFFBOARD_OUT"}))
         self.assertFalse(hasattr(PhysicalAircraft, "arm") or hasattr(PhysicalAircraft, "offboard"))
         self.assertEqual({item[2] for item in EXPORTS.values()}, {"/dual/step", "/uav2/progress"})
         with patch("dual_mission.network.rosgraph.get_master_uri", return_value="http://127.0.0.1:11321"):
@@ -249,33 +251,92 @@ class TestSite(unittest.TestCase):
             b.update(t, t+9.)
             if t < 1.+site.cfg["relaunch_delay_s"]:
                 self.assertEqual(b.stage, "RESTART")
-        self.assertEqual(b.stage, "MANUAL_BACK")
+        self.assertEqual(b.stage, "OFFBOARD_BACK")
 
 
 class TestManualHandover(unittest.TestCase):
-    def test_only_grounded_armed_offboard_hover_allows_release(self):
-        io = PhysicalAircraft.__new__(PhysicalAircraft)
+    def setUp(self):
+        self.io = io = PhysicalAircraft.__new__(PhysicalAircraft)
         io.ctrl = Mock()
         io.data = {}
         io._pose_lock = threading.Lock()
         io.last_reference = None
         io.monitor_ground = False
         io.connected = Mock(return_value=True)
-        io.on_ground = Mock(return_value=True)
+        io.route = SimpleNamespace(inbound=[(2., -.5, 1.3, 0.)])
+        clock = patch("dual_mission.aircraft.now", return_value=10.)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.ext = ExtendedState(landed_state=ExtendedState.LANDED_STATE_ON_GROUND)
+        self.ext.header.stamp = Time.from_sec(9.95)
+        io.save("extended", self.ext)
         io.telemetry = Mock(return_value=(SimpleNamespace(xyz=[0., 0., .015]), .01))
         io.fcu_state = Mock(return_value=State(connected=True, armed=False, mode="OFFBOARD"))
         io.seen_arm = False
         io.save("state", "WAIT_OFFBOARD")
         io.save("ready", False)
-        self.assertFalse(io.manual_ready(False))
+
+    def test_only_grounded_armed_offboard_hover_allows_release(self):
+        io = self.io
+        self.assertFalse(io.manual_ready())
         io.fcu_state.return_value.armed = True
-        self.assertFalse(io.manual_ready(False))
+        self.assertFalse(io.manual_ready())
         io.save("state", "HOVER")
         io.save("ready", True)
-        self.assertTrue(io.manual_ready(False))
-        io.on_ground.return_value = False
-        with self.assertRaisesRegex(StopMission, "moved"):
-            io.manual_ready(False)
+        self.assertTrue(io.manual_ready())
+        self.ext.landed_state = ExtendedState.LANDED_STATE_IN_AIR
+        with self.assertRaisesRegex(StopMission, "landed_state=2"):
+            io.manual_ready()
         io.fcu_state.return_value.armed = False
         with self.assertRaisesRegex(StopMission, "withdrawn"):
-            io.manual_ready(False)
+            io.manual_ready()
+
+    def test_manual_out_ground_diagnostics(self):
+        io = self.io
+        io.fcu_state.return_value.armed = True
+        io.save("state", "HOVER")
+        io.save("ready", True)
+        pose = SimpleNamespace(xyz=[0., 0., .30])
+        io.telemetry.return_value = pose, .15
+        self.assertTrue(io.manual_ready())
+        for x, z, speed, reason in ((0., -.301, .1, "|z|>0.30m"), (0., 0., .151, "speed>0.15m/s"),
+                                    (.181, 0., .1, "dxy>0.18m"), (.25, .4, .2, "|z|>0.30m, speed>0.15m/s, dxy>0.18m")):
+            with self.subTest(reason=reason):
+                pose.xyz = [x, 0., z]
+                io.telemetry.return_value = pose, speed
+                with self.assertRaises(StopMission) as error:
+                    io.manual_ready()
+                self.assertIn(reason, str(error.exception))
+                self.assertIn("ref_xy=(0.0000,0.0000)", str(error.exception))
+                self.assertIn(f"speed={speed:.4f}m/s", str(error.exception))
+        pose.xyz = [0., 0., 0.]
+        io.telemetry.return_value = pose, 0.
+        self.ext.header.stamp = Time.from_sec(8.6)
+        with self.assertRaisesRegex(StopMission, "extended_state stamp age=1.400s"):
+            io.manual_ready()
+        del io.data["extended"]
+        with self.assertRaisesRegex(StopMission, "extended_state missing"):
+            io.manual_ready()
+
+
+class TestIdleEvidence(unittest.TestCase):
+    @patch("dual_mission.preflight.rospy.get_time", return_value=100.)
+    @patch("dual_mission.preflight.rospy.Subscriber")
+    def test_shutdown_distinguishes_fresh_armed_from_missing_messages(self, subscribe, _now):
+        def observe(topic, _kind, callback, callback_args, queue_size):
+            if topic == "/mavros/state":
+                msg = State(connected=True, armed=True, mode="OFFBOARD")
+            elif topic == "/mavros/extended_state":
+                msg = ExtendedState(landed_state=ExtendedState.LANDED_STATE_IN_AIR)
+            else:
+                return Mock()
+            msg.header.stamp = Time.from_sec(99.9)
+            callback(msg, callback_args)
+            return Mock()
+
+        subscribe.side_effect = observe
+        with self.assertRaises(RuntimeError) as error:
+            check_idle(timeout=0., controller_only=True)
+        self.assertIn("connected=True armed=True mode=OFFBOARD", str(error.exception))
+        self.assertIn("landed_state=2", str(error.exception))
+        self.assertIn("/mavros/local_position/pose [no message]", str(error.exception))

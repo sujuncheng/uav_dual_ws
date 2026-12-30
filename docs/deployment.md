@@ -7,7 +7,7 @@ cd ~/uav_dual_ws
 bash start_physical.sh
 ```
 
-默认读取 `config/local/physical`。换场地时可以执行 `bash start_physical.sh config/local/site_b`。程序自动确定机号和本机 ROS 地址，启动定位、飞控通信、控制器、相机和舵机桥，检查两机通信，并分配本轮任务编号。1 号机同时承担协调任务。**任务会驱动投放机构，两次起飞仍须飞手分别操作。** 新建档案默认拒绝启动正式任务。
+默认读取 `config/local/physical`。换场地时可以执行 `bash start_physical.sh config/local/site_b`。程序自动确定机号和本机 ROS 地址，启动定位、飞控通信、控制器、相机和舵机桥，检查两机通信，并分配本轮任务编号。1 号机同时承担协调任务。**首次起飞由飞手确认。目标点投放并闭合后，两机将自动解锁起飞，无需二次操作。** 请全程保持投放区无人，锁桨投放期间也不要靠近。新建档案默认拒绝启动正式任务。升级不改动本地 YAML，两台机载电脑须同时更新并重新验收。旧版手动返航节点与新版无法配对。
 
 ## 1. 每台电脑只构建两个工作空间
 
@@ -212,6 +212,8 @@ bash start_physical.sh --prepare
 
 程序检查底座档案和外设依赖，启动本机独立 Master 或复用与本机地址一致的空闲实机 Master，然后依次启动底座 LIO 与 MAVROS、控制器、相机、视觉和串口桥。程序检查数据新鲜度、锁桨、地面状态、围栏、定位状态和节点归属，等待对机联检。两机交换专用 `CHECK` 帧，检查来源、档案摘要、时间戳和双向回包。接收时间减发送时间的允许范围为 −50 至 200 ms。**两边均应看到“双向通信通过”**。联检不启动任务、不发布航点、不发舵机命令。通过后在确认落地锁桨的条件下关闭本次启动的进程。
 
+联检同时核实本机 `/mavros/sys_status` 的更新和电池健康标志，确认 `/mavros/set_mode`、`/mavros/cmd/arming` 和 `/mavros/cmd/land` 的服务提供者为本机 MAVROS。`--prepare` 不调用这些服务，无法证明实际飞控会接受再次解锁。请按所用固件和设备配置完成无桨台架验证。
+
 另行核实外参、返航悬停高度的实际视场、码板识别和落点估计、舵机机械行程、固件回执和飞手接管流程。舵机 ACK 表示协议回执，无法证明机械到位或载荷脱离。按实际固件版本检查 [PX4 解锁与上锁](https://docs.px4.io/main/en/advanced_config/prearm_arm_disarm) 和 [PX4 Offboard](https://docs.px4.io/main/en/flight_modes/offboard) 中的相关行为。联检通过不会自动改变任务授权。
 
 ## 4. 正式运行与返航
@@ -221,9 +223,33 @@ bash start_physical.sh --prepare
 1. 两边重复本机预检和配对。1 号机生成本轮编号，2 号机回传确认。只有正式任务能协商任务编号，诊断模式无法与正式任务配对。
 2. 各自启动本机 pilot，1 号机额外启动 leader。任务先在地面向舵机发送初始化闭合命令并核实回执。确认双方都显示 `MANUAL_OUT` 后，两位飞手分别完成解锁和 OFFBOARD。双机均满足地面、已解锁、OFFBOARD 和控制器 HOVER 条件才发出首个航点。
 3. 每段航点都要两机稳定到位才继续。到达各自目标点后请求降落，两机均确认落地、锁桨和投放口对位后，再按任务配置打开、等待并闭合。回执缺失时不会重发。
-4. 收到本机 pilot 的 `REPLACE_CONTROLLER` 阶段后，启动器独立核对地面、锁桨、控制器身份与 `LANDED` 状态，只更换本轮启动的本机控制器，保留定位、MAVROS、相机和串口。双方确认新会话并满足 `relaunch_delay_s` 后进入 `MANUAL_BACK`。
-5. 两位飞手再次确认解锁和模式。双机按原路径返回，先在 `BACK_1` 悬停，进入 `ACQUIRE` 后按图像时间戳解算本机固定落点。每机锁点后立即关闭识别，继续保持悬停直到两机都就绪。任一机采样失败，两机均不进入下降。
-6. 按[固定码板降落流程](../README.md#固定码板降落)从实测悬停位置切入 `POSE_REF`，以本机定位校正 XY 和可选航向，低速下降并移交降落。可在本机查看 `/precision/phase`、`/precision/debug_image`、`/precision/pad_map`。锁点后 `/precision/target` 停止更新是预期行为，控制器和定位仍须正常。两机确认落地锁桨及 `COMPLETE` 后，本次启动的进程按顺序退出。实机不自动解锁或强制上锁。
+4. `RESTART` 阶段两机均保持锁桨。启动器收到本机 `REPLACE_CONTROLLER` 后独立核对地面、锁桨、旧控制器身份与 `LANDED` 状态，只更换本次启动的控制器。定位、MAVROS、相机与串口持续运行。两台新控制器都进入 `WAIT_OFFBOARD` 且最短投放等待已满足，才进入自动返航流程。
+5. 两台飞控按下表完成自动交接。首个返航航点沿用补偿后的目标点机体 XY、各自 `target[2]` 的高度及目标航向。两机均达到首点、稳定且飞控报告已在空中，才放行下一个航点。四个航点时，顺序为 `BACK_4 → BACK_3 → BACK_2 → BACK_1`。
+6. 两机回到 `BACK_1` 后悬停，进入 `ACQUIRE`。各机按图像时间戳与飞控位姿解算固定落点，锁点后立即关闭识别并保持悬停。两机都就绪后，按[固定码板降落流程](../README.md#固定码板降落)切入 `POSE_REF`，校正 XY 与可选航向，缓慢下降并移交降落。两机确认落地锁桨及 `COMPLETE` 后，本轮进程按顺序退出。
+
+### 自动返航的交接条件
+
+`relaunch_delay_s` 从协调节点收齐两机打开回执时开始计时。舵机打开保持时间、闭合和控制器更换与计时重叠。设为 0 只取消额外等待，完整回执、控制器预热、飞控健康检查和双机同步始终生效。
+
+| 阶段 | 本机执行的检查和动作 |
+|---|---|
+| `OFFBOARD_BACK` | 在锁桨和地面确认仍有效时，向本机 MAVROS 请求 OFFBOARD。当前已在此模式时不重复请求。必须收到新的 OFFBOARD 状态，随后收到新的 `SYS_STATUS`，确认电池健康、PX4 解锁检查通过。准备条件不满足时最多等待 10 秒，受较短的 `startup_timeout_s` 限制 |
+| `SYNC_BACK` | 协调端提出共同的 ROS 解锁时刻，两机复核后回报相同时间。缺少确认、时间不一致或条件撤回时中止 |
+| `ARM_BACK` | 在共同时间到达时复核本地控制器、设备连接、地面、位置、飞控状态与指令时效。各机只向本机 `/mavros/cmd/arming` 发送一次普通解锁请求。错过 100 ms 的发令窗口则中止，不补发 |
+| `BACK_N` | 必须先收到两机本次请求之后的 `armed=true`、OFFBOARD 和控制器 `HOVER/ready`。两机均通过后才发送各自的首个返航航点。确认离地后仍要满足航点稳定与双机间距约束 |
+
+飞手只在 `MANUAL_OUT` 操作。控制器 `HOVER` 表示具备位置保持能力，尚不能说明已经起飞。交接阶段的 `READY goal=0` 表示该阶段没有航点时间戳。旧版 `MANUAL_BACK` 已移除。
+
+下列地面约束用于首次起飞的手动确认和自动返航**发送解锁请求之前**。发令后允许正常上升，仍检查新鲜的位姿和速度、定位、设备连接、水平偏差、飞控模式与控制器就绪状态。此时飞控可以报告 `ON_GROUND`、`TAKEOFF` 或 `IN_AIR`，不会因正常离地或上升速度超过地面阈值中止。
+
+| 地面交接检查 | 判定依据 |
+|---|---|
+| 地面确认 | `/mavros/extended_state` 更新不超过 1.30 秒、时间戳有效且 `landed_state=1`。状态过期与明确报告离地会分别记录 |
+| 高度 | 本机 `map` 坐标的 `abs(z)` 不超过 0.30 m。该值以本地定位原点为参考，不能当作测距仪读数 |
+| 速度 | `/mavros/local_position/velocity_local` 的三轴合速度不超过 0.15 m/s |
+| 水平位置 | 距该段起始机体参考点不超过 0.18 m。去程用本机原点，返航用已补偿投放口偏移的去程末点，投放口相对 `target` 的偏差还须满足 `ground_xy_m` |
+
+**共同发令不保证两台飞控同时接受。** 任一机拒绝、响应超时或丢失控制权时，另一机可能已经解锁。任务不会自动重试、强制锁桨或继续发送返航航点。若出现 `ABORT`，两位飞手应立即核对各自模式、实际位置和解锁状态，按现场预案接管。任务不会因等待、再次解锁或切换 OFFBOARD 而恢复，也不会因中止自动发起降落。仍持有控制权且定位有效的底座可能继续保持原位置。不要在未确认两机均落地锁桨时停止底座、重启或开始下一轮任务。
 
 ## 5. 通信、故障和记录
 
@@ -242,6 +268,10 @@ bash start_physical.sh --prepare
 |---|---|
 | 本机匹配数为零或二 | 用 `ip -4 addr` 对照两台机载电脑的局域网地址，排除误填雷达 IP 或双地址冲突 |
 | 缺少底座档案 | 检查本机 `base_vehicle`、雷达配置、飞控连接、`control.yaml`、`camera/` 和 `servo/servo.yaml`。相对路径以场地目录为准 |
+| `Return readiness unavailable` 或 `PX4 battery unhealthy` | 检查返航 OFFBOARD 心跳、`/mavros/sys_status` 时间戳、电池和飞控的解锁检查报告。禁止跳过飞控检查 |
+| `PX4 rejected return arm` 或 `Unconfirmed service` | 立即核实两台飞控实际模式和解锁状态，按现场预案接管。保留双方本轮日志，切勿重发解锁命令 |
+| `Ground handover rejected` 或旧版 `Aircraft moved before both pilots were ready` | 对照地面放行表。新版记录触发项、`map_xyz`、参考 `ref_xy`、`dxy`、三轴合速度、解锁状态、飞控模式和控制器状态。旧版单条报错无法区分触发项 |
+| `Ground readiness not confirmed` | 按每个话题的详情区分未收到消息、更新过期、时间戳无效或当前状态不允许退出。若在 `ABORT` 之后出现，先查看触发中止的第一条报错 |
 | `ACQUIRE` 超时 | 对照 `camera_ready`、`target.reason` 与任务日志。检查飞控位姿与图像时间差、板面高度、外参、内点数及悬停稳定性 |
 | 没有进入 `POSE_REF` | 核对是否在新底座运行，检查 `PAUSED` 和 `HOVER` 的新状态回报、空中状态、目标是否在围栏内以及 `max_carrot_dist`。交接前不得有其他指令源 |
 | `Lost POSE_REF` 或 `Position reference stream interrupted` | 检查 `/uav_ctrl/state`、`/uav_ctrl/ready`、`/uav_ctrl/cmd_pose_ref` 的时间戳与本机日志。控制器持权且定位正常时，断流超过 `min(0.30, pose_timeout)` 秒会保持当前位置。任务中止，飞手核实两机状态并接管，不自动恢复旧参考 |
@@ -250,7 +280,9 @@ bash start_physical.sh --prepare
 | 等待配对或时间戳异常 | 检查两机是否都已启动同一种模式、网络双向可达、时钟同步及两侧配置摘要 |
 | 任务中断或 Ctrl+C | 飞手核实实际状态并接管。终端退出不代表已经落地。程序无法确认地面锁桨时保留仍运行的平台进程并打印 PID，核实安全后人工处理 |
 
-本机进程日志和底座运行副本在 `logs/deploy_<机号>_<随机后缀>/`。其中 `mavros.log`、`livox.log` 和 `lio.log` 分别记录通信、雷达驱动和定位。任务记录见 1 号机的 `logs/physical_leader/<批次>_<摘要>/events.jsonl`。
+本机进程日志和底座运行副本在 `logs/deploy_<机号>_<随机后缀>/`。其中 `mavros.log`、`livox.log` 和 `lio.log` 分别记录通信、雷达驱动和定位。使用 `session` 中的批次号匹配两机日志。1 号机的 `logs/physical_leader/<批次>_<摘要>/events.jsonl` 记录协调事件。pilot 捕获任务异常并完成中止通知后，会尝试将原因另存为本机 `logs/physical_<机号>/<批次>_<摘要>/abort.txt`。如需还原实际起升和模式变化，保留同批次的 `controller.log`、`mavros.log`、飞控日志及已有的 ROS bag。
+
+[PX4 默认按每次解锁分别记录飞行日志](https://docs.px4.io/v1.16/en/dev_log/logging)。排查返航交接时，应找到**第二次解锁**对应的 `.ulg`。优先对照 `vehicle_status`、`vehicle_land_detected`、`vehicle_local_position` 和 `trajectory_setpoint`（以实际记录的主题为准）。先用各自日志的解锁和模式切换事件对齐时间轴，再对比目标高度、估计高度、速度和离地判定。PX4 本地 NED 的 Z 向下，ROS 本地 `map` 的 Z 向上。是否有 ROS 消息延迟或丢失，还需核对机载端时间戳或已有 ROS bag。
 
 ### 保留的分步调试
 
@@ -262,7 +294,9 @@ bash start_physical.sh --prepare
 
 ```bash
 bash tests/run_physical_mock.sh --auto
+bash tests/run_physical_mock.sh --handover-fault
+bash tests/run_physical_mock.sh --arm-reject
 bash tests/run_physical_mock.sh
 ```
 
-两项测试都使用两套隔离网卡、两套 ROS Master 和真实底座控制器。模拟相机按各自底座档案发布原图与内参，生产视觉节点处理交替出现的空帧与码板帧，锁点后仅发布空帧。飞控、定位、飞手操作和舵机回执由测试程序模拟。自动入口测试还覆盖旧 ROS 环境污染、错误机号、未验收拒绝、无动作联检、自动换控和正常退出。测试结果不能替代真实设备验收。
+四项测试都使用两套隔离网卡、两套 ROS Master 和真实底座控制器。模拟相机按各自底座档案发布原图与内参，生产视觉节点处理交替出现的空帧与码板帧，锁点后仅发布空帧。飞控、定位、飞手操作和舵机回执由测试程序模拟。自动入口测试还覆盖旧 ROS 环境污染、错误机号、未验收拒绝、无动作联检、自动换控和正常退出。正常场景模拟解锁后先升起、另一台飞控延迟确认。`--handover-fault` 模拟发令前失去地面确认，检查两机均未解锁。`--arm-reject` 模拟一台飞控拒绝解锁，检查没有自动重试或返航航点，并保留已解锁一侧的控制器。测试结果不能替代真实设备验收。

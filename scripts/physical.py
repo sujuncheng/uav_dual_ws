@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""两机使用同一入口。默认自动识别本机并启动双机任务，解锁与 OFFBOARD 由飞手确认。"""
+"""两机使用同一入口。首次起飞由飞手确认，双机投放闭合后自动切换 OFFBOARD 并解锁返航。"""
 import argparse
 import fcntl
 import os
@@ -19,7 +19,7 @@ def parse():
             ("network", "只检查网卡与机号，显示 ROS 网络，不访问设备"),
             ("validate", "离线检查两机任务与外设参数"),
             ("prepare", "启动本机平台并与对机联检，通过后退出，不启动任务"),
-            ("start", "自动启动本机平台、配对和双机任务（默认）"),
+            ("start", "启动本机平台与双机任务。首次手动，投放后自动解锁返航（默认）"),
             ("leader", "分步调试用，仅在 uav1 运行协调节点")):
         modes.add_argument("--"+mode, action="store_const", const=mode, dest="mode", help=help_text)
     for mode in ("controller", "peripherals", "check", "check-pair", "pilot"):
@@ -96,6 +96,10 @@ def main():
             print("[physical] 仅核对本机底座。对机围栏和投放补偿后的末段间距将在两机联检时核对。")
         print("离线任务配置检查通过。未连接 ROS，未核实设备或授权飞行。")
         return 0
+    if args.mode == "start" or args.pilot:
+        print("[physical] 首次起飞由飞手确认。投放闭合并通过双机检查后会自动解锁返航，"
+              "请保持投放区无人。返航首点高度 %.2f m，投放后最短等待 %.2f s。" %
+              (site.routes[name].target[2], site.cfg["relaunch_delay_s"]), flush=True)
     if args.mode in ("start", "prepare"):
         from dual_mission.deployment import deploy
         return deploy(site, name, prepare=args.mode == "prepare")

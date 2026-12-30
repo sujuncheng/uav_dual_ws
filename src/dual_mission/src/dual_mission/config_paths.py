@@ -118,7 +118,8 @@ def physical_mission(source):
     return ("# 实机示例航线。核实两机原点、轴向、航线和投放口位置后再审核。\n"
             "# 航点为 [x, y, z, yaw_deg]，单位为米和度。target 的 XY 是投放口落点。\n"
             "# 首点在本机原点正上方。两机航点数量相同，返航由任务程序自动倒序。\n"
-            + "# 现场验收完成后再授权，更新硬件或任务参数需重新核查。\n"
+            + "# 首次起飞由飞手确认。双机投放并闭合后将自动解锁，升至各自 target 的 Z 高度。\n"
+            + "# relaunch_delay_s 从双机打开回执齐全开始。现场验收完成后再授权，更新配置后重新核查。\n"
             + yaml.safe_dump(dict(physical_verified=False, **mission), sort_keys=False, default_flow_style=None)).encode()
 
 

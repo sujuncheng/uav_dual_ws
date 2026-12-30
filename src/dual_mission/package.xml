@@ -2,7 +2,7 @@
 <package format="2">
   <name>dual_mission</name>
   <version>0.1.0</version>
-  <description>Two ROS waypoint pilots, synchronized ground delivery and visual return in SITL and manually armed physical operations.</description>
+  <description>Dual ROS waypoint missions with synchronized ground delivery, automatic relaunch and visual landing.</description>
   <maintainer email="uav-team@local.dev">uav_team</maintainer>
   <license>Proprietary</license>
   <buildtool_depend>catkin</buildtool_depend>

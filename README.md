@@ -4,7 +4,7 @@
 
 **仿真**使用 ROS Noetic、PX4 SITL 和 Gazebo Classic。两架机都使用下视相机和原图中的嵌套 ArUco 板。舵机由 ROS 节点模拟命令与回执，没有接入硬件，也没有模拟载荷脱离后的动力学。双机工作空间内含视觉、码板、校位降落与外设启动代码，唯一需要叠加的项目工作空间是 `uav_base_ws`。
 
-**实机适配**在两台机载电脑上都运行 `bash start_physical.sh`，程序按 `config/local/physical/team.yaml` 中的 IP 识别机号、配置 ROS 网络、启动本机设备并配对。每台电脑有独立的 ROS Master，同步任务阶段、进度和投放补偿后的末段终点。两个航段都需要飞手手动解锁、切入 OFFBOARD。默认关闭任务授权，详见[双机实机部署与验收](docs/deployment.md)。已通过隔离双机接口测试，尚未进行实机飞行。
+**实机适配**在两台机载电脑上都运行 `bash start_physical.sh`，程序按 `config/local/physical/team.yaml` 中的 IP 识别机号、配置 ROS 网络、启动本机设备并配对。每台电脑有独立的 ROS Master，同步任务阶段、进度和投放补偿后的末段终点。**只有首次起飞需要飞手确认解锁和 OFFBOARD。** 两机在目标点落地锁桨，收到打开和闭合回执并通过复检后，会自动切换 OFFBOARD、按约定时刻请求解锁。双方确认接管后先升至各自 `target` 高度，两机都稳定到位再沿原路返航。投放区须保持无人。默认关闭任务授权，详见[双机实机部署与验收](docs/deployment.md)。自动返航交接尚未实飞验收。
 
 [本轮双机回放](docs/results/pose_ref_flight.html) · [固定落点仿真与故障测试](docs/validation.md#固定落点回归) · [初始化本地参数](#初始化本地参数) · [单机视觉测试](#单机视觉测试) · [航线模板](src/dual_mission/config/mission.yaml) · [降落模板](src/precision_bringup/config/precision.yaml)
 
@@ -100,7 +100,7 @@ bash start_sim.sh --start
 - `--check` 只做场景预检，始终不接受启动信号。`--start` 单独使用，不能与启动场景的参数连用。
 - 暂停 Gazebo 时先恢复仿真，等状态和相机刷新再触发。无会话、双机未就绪、重复触发都会返回失败。第一个终端可按 Ctrl+C 取消，`--keep-open` 在任务成功后保留场景。
 - 本开关只影响仿真任务。底层 `uav_ctrl` 的同名参数仍由双机程序固定为 `false`，避免单机自行解锁。
-- 每次仿真起飞前，两机都要收到本航段的新 `mavros/sys_status`，确认 OFFBOARD、电池正常和飞控解锁检查通过，再约定时刻。发送前再复核一次。PX4 拒绝或回执不确定时中止，不自动重试。实机仍由飞手解锁。
+- 每次仿真起飞前，两机都要收到本航段的新 `mavros/sys_status`，确认 OFFBOARD、电池正常和飞控解锁检查通过，再约定时刻。发送前再复核一次。PX4 拒绝或回执不确定时中止，不自动重试。实机首次起飞由飞手操作，返航采用自动协同解锁。
 
 ## 修改航线与时序
 
@@ -197,7 +197,7 @@ bash start_vision.sh --view
 | 无桨联检，接入设备，不进入任务 | `bash start_physical.sh --prepare` |
 | 完成实机验收并在两机授权后的正式入口 | `bash start_physical.sh` |
 
-默认场地为 `config/local/physical`，其他场地可在命令末尾传入目录。实机任务启动后会初始化闭合舵机，两个航段仍需飞手分别确认。开发机使用 `bash tests/run_physical_mock.sh --auto` 可在隔离网络中验证全流程。
+默认场地为 `config/local/physical`，其他场地可在命令末尾传入目录。升级时两机须同时更新，旧版手动返航节点与新版不能配对。启动后会初始化闭合舵机。飞手只在 `MANUAL_OUT` 确认首次起飞。之后的 `RESTART → OFFBOARD_BACK → SYNC_BACK → ARM_BACK` 由程序完成，不再等待第二次操作。开发机使用 `bash tests/run_physical_mock.sh --auto` 可在隔离网络中验证全流程。
 
 ## 仿真首次搭建
 
@@ -213,4 +213,4 @@ bash tests/run_offline.sh
 
 本轮验证使用含机体舵机档案的底座和 `PX4-Autopilot@8e658a6e2d`。路径可通过 `UAV_BASE_WS` 和 `PX4_ROOT` 指定。需要 MAVROS、gazebo_ros、gazebo_plugins、cv_bridge、支持 ArUco 的 OpenCV、NumPy、PyYAML、允许普通用户创建 Linux 命名空间的系统、iproute2 和 util-linux。
 
-WSLg 需要可用的 X/GLX，查看图像需要 `ros-noetic-rqt-image-view`。无桌面服务器可安装 Xvfb 后执行 `DUAL_VIRTUAL_SCREEN=1 bash start_sim.sh --headless`，虚拟屏幕会在本轮私有环境里启动。仿真项目没有实机自动解锁入口。联飞只同步航点与关键动作，未实现编队跟随、动力学联吊或避障。
+WSLg 需要可用的 X/GLX，查看图像需要 `ros-noetic-rqt-image-view`。无桌面服务器可安装 Xvfb 后执行 `DUAL_VIRTUAL_SCREEN=1 bash start_sim.sh --headless`，虚拟屏幕会在本轮私有环境里启动。仿真使用独立的网络和 ROS Master，实机的返航授权只在现场任务内有效。联飞只同步航点与关键动作，未实现编队跟随、动力学联吊或避障。

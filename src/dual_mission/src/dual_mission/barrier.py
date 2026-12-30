@@ -12,6 +12,7 @@ class Barrier:
     def __init__(self, cfg, routes, run_id, now, wall):
         self.cfg, self.routes, self.run_id = cfg, routes, run_id
         self.steps = stages(routes[NAMES[0]])
+        self.physical = "MANUAL_OUT" in self.steps
         self.step = 0
         self.reports = {}
         self.last_goals = {}
@@ -28,6 +29,12 @@ class Barrier:
         if name not in NAMES or report.run_id != self.run_id or report.vehicle != name:
             return False
         if report.step < self.step:
+            # While a common arm time is still pending the pilots can still be
+            # in SYNC. A veto from that phase must not be ignored as old data.
+            if (self.stage.startswith("ARM_") and report.step == self.step-1
+                    and report.stage == self.steps[report.step] and report.error
+                    and -.05 <= now-report.header.stamp.to_sec() <= self.cfg["heartbeat_timeout_s"]):
+                raise Abort("%s %s: %s" % (name, report.stage, report.error))
             return False
         if report.step != self.step or report.stage != self.stage:
             raise Abort("Unexpected %s step or stage" % name)
@@ -55,9 +62,9 @@ class Barrier:
 
     def _deadline(self):
         cfg = self.cfg
-        if self.stage in ("PREPARE", "RESTART", "OFFBOARD_OUT", "OFFBOARD_BACK", "MANUAL_OUT", "MANUAL_BACK"):
-            delayed = self.stage == "OFFBOARD_BACK" or (self.stage == "RESTART" and "MANUAL_BACK" in self.steps)
-            return cfg["startup_timeout_s"] + (cfg["relaunch_delay_s"] if delayed else 0.)
+        if self.stage in ("PREPARE", "RESTART", "OFFBOARD_OUT", "OFFBOARD_BACK", "MANUAL_OUT"):
+            delay_stage = "RESTART" if self.physical else "OFFBOARD_BACK"
+            return cfg["startup_timeout_s"] + (cfg["relaunch_delay_s"] if self.stage == delay_stage else 0.)
         if self.stage in ("VISUAL_LAND", "ACQUIRE"):
             return cfg["landing_timeout_s"] + 60
         if self.stage == "LAND_TARGET":
@@ -119,7 +126,7 @@ class Barrier:
             self.together = None
             return False
         # Manual split launches also pass this gate, even without --check-pair.
-        if self.stage == "PREPARE" and "MANUAL_OUT" in self.steps:
+        if self.stage == "PREPARE" and self.physical:
             endpoints = {n: self.reports[n][2].delivery_xy_m for n in NAMES}
             try:
                 check_delivery(self.routes, endpoints, self.cfg["min_separation_m"])
@@ -131,10 +138,13 @@ class Barrier:
                 self.released = now
         if now-self.together < self._hold_time():
             return False
-        # Physical flight never issues an arm proposal. The operators must wait for MANUAL_BACK.
-        if (self.stage == "RESTART" and "MANUAL_BACK" in self.steps and
-                now < self.released+self.cfg["relaunch_delay_s"]):
-            return False
+        # Keep physical aircraft disarmed in RESTART during any remaining
+        # delivery delay. Do not leave them waiting in OFFBOARD for minutes.
+        if self.physical and self.stage == "RESTART":
+            if self.released is None:
+                raise Abort("Return without joint release acknowledgement")
+            if now < self.released+self.cfg["relaunch_delay_s"]:
+                return False
         # Propose the time in advance, so a normal handshake fits inside the configured delay.
         if self.stage == "OFFBOARD_BACK" and now+.50 < self.released+self.cfg["relaunch_delay_s"]:
             return False

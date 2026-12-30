@@ -43,8 +43,8 @@ def _device_settings(profile, vehicle):
     return link
 
 
-def _digest(root, files):
-    h = hashlib.sha256()
+def _digest(root, files, protocol=b""):
+    h = hashlib.sha256(protocol)
     for key in files:
         h.update(key.encode()+b"\x00")
         h.update(hashlib.sha256((root/key).read_bytes()).digest())
@@ -138,4 +138,5 @@ def load_site(path, local_name=None):
     check_separation(routes, landing["max_radius_m"], cfg["min_separation_m"],
                      defer_delivery=local_name is not None)
     return Site(folder, team, cfg, routes, controls, connections, hardware_ids, landing,
-                _digest(folder, site_templates()))
+                # Do not let a pilot expecting MANUAL_BACK pair with an auto-return pilot.
+                _digest(folder, site_templates(), protocol=b"dual-auto-return-v1\0"))

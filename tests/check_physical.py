@@ -81,8 +81,8 @@ def main(other, run, mode):
         check(code == 0, path.name+" failed: "+path.read_text()[-1300:])
         del children[path]
 
-    if mode == "--auto":
-        return automatic(site, run, launch, masters)
+    if mode in ("--auto", "--handover-fault", "--arm-reject"):
+        return automatic(site, run, launch, masters, None if mode == "--auto" else mode[2:])
     for name in NAMES:
         launch(name, "master", "roscore", "-p", "11311")
     start = time.monotonic()
@@ -177,7 +177,7 @@ def main(other, run, mode):
     verify_result(site, path, run, controllers)
 
 
-def automatic(site, run, launch, masters):
+def automatic(site, run, launch, masters, fault):
     entry = ("bash", "start_physical.sh")
     mission = site.folder/"mission.yaml"
     original = mission.read_text()
@@ -195,6 +195,9 @@ def automatic(site, run, launch, masters):
     print("[mock] IP discovery, stale shell environment and startup guards PASS")
     for label, options in (("prepare", ["--prepare"]), ("auto", [])):
         tasks = {}
+        expect_abort = fault and label == "auto"
+        if expect_abort:
+            (site.folder/fault).touch()
         for name in (("uav1", "uav2") if label == "prepare" else ("uav2", "uav1")):
             tasks[name] = launch(name, label, *entry, *options)
             if len(tasks) == 1:
@@ -203,13 +206,15 @@ def automatic(site, run, launch, masters):
         deadline = time.monotonic()+100.
         while True:
             for name, task in tasks.items():
-                if task.poll() not in (None, 0):
+                if not expect_abort and task.poll() not in (None, 0):
                     raise RuntimeError(name+" "+label+" failed: "+(run/(name+"_"+label+".log")).read_text()[-1600:])
             if label == "auto" and not checked and "MANUAL_OUT" in (run/"uav1_auto.log").read_text():
                 inspect_graphs(masters)
                 checked = True
                 print("[mock] two one-command starts, cross-master topic isolation PASS")
-            if all(t.poll() == 0 for t in tasks.values()):
+            if all(t.poll() is not None for t in tasks.values()):
+                check(all(t.returncode == (1 if expect_abort else 0) for t in tasks.values()),
+                      "Unexpected exit status in "+label)
                 break
             check(time.monotonic() < deadline, "Timed out in "+label)
             time.sleep(.1)
@@ -221,7 +226,13 @@ def automatic(site, run, launch, masters):
                 check(not list(Path("logs").glob("physical_*/**/events.jsonl")), "Unexpected mission")
             else:
                 check(checked and output.count("仅更换本次启动的控制器") == 1, "Missing local replacement")
-                check("MANUAL_OUT" in output and "MANUAL_BACK" in output, "Missing pilot prompts")
+                check("MANUAL_OUT" in output and "OFFBOARD_BACK" in output and "MANUAL_BACK" not in output,
+                      "Expected manual departure and automatic return")
+            if expect_abort and name == {"handover-fault": "uav2", "arm-reject": "uav1"}[fault]:
+                evidence = "landed_state=2" if fault == "handover-fault" else "armed=True mode=OFFBOARD"
+                check("保留进程" in output and evidence in output, "Missing evidence for retained controller")
+                check(masters[name].lookupNode("/uav_ctrl_node"), "Discarded active controller")
+                continue
             try:
                 masters[name].getUri()
             except OSError:
@@ -235,7 +246,33 @@ def automatic(site, run, launch, masters):
     for name in NAMES:
         check((Path("logs/physical_"+name)/path.parent.name).is_dir(), "Different pilot session")
     check(path.parent.name.endswith("_"+site.digest), "Wrong profile digest")
+    if fault:
+        return verify_handover_abort(path, run, fault)
     verify_result(site, path, run)
+
+
+def verify_handover_abort(path, run, fault):
+    (run/"events.jsonl").write_bytes(path.read_bytes())
+    events = [json.loads(line) for line in path.read_text().splitlines()]
+    if fault == "handover-fault":
+        stage, reason = "OFFBOARD_BACK", "Ground status withdrawn"
+        check([e["vehicle"] for e in events if e["stage"] == stage and e["event"] == "READY"]
+              == ["uav2"], "Expected only uav2 to be ready")
+    else:
+        stage, reason = "ARM_BACK", "PX4 rejected return arm"
+    check(events[-1]["stage"] == stage and events[-1]["event"] == "ABORT"
+          and reason in events[-1]["reason"], "Missing joint abort reason")
+    check(not any(e["stage"].startswith("BACK_") for e in events), "Unexpected return stage")
+    for name in NAMES:
+        log = (run/(name+"_auto.log")).read_text()
+        check("双机任务中止" in log and "map goal" not in log.split("[precision] OFFBOARD_BACK")[-1],
+              "Missing pilot warning or unexpected goal")
+        report = (Path("logs/physical_"+name)/path.parent.name/"abort.txt").read_text()
+        check(stage in report and reason in report, "Missing local diagnostic")
+        io, = [p for p in Path("logs").glob("deploy_"+name+"_*/lio.log") if (p.parent/"pilot.log").exists()]
+        check(io.read_text().count("arm request") == (0 if fault == "handover-fault" else 1),
+              "Unexpected or repeated arming")
+    print("[mock] PASS ", fault, "both aborted without return goals or retries")
 
 
 def verify_result(site, path, run, controllers=None):
@@ -243,8 +280,12 @@ def verify_result(site, path, run, controllers=None):
     (run/"events.jsonl").write_bytes(path.read_bytes())
     check(events[-1]["event"] == "DONE", "No completed flight")
     begins = {e["stage"]: e["t"] for e in events if e["event"] == "BEGIN"}
-    check(begins["MANUAL_BACK"]-begins["RELEASE"] >= site.cfg["relaunch_delay_s"], "Early return")
-    check(not any(s.startswith(("ARM_", "OFFBOARD_", "SYNC_")) for s in begins), "SITL stages observed")
+    check(begins["OFFBOARD_BACK"]-begins["RELEASE"] >= site.cfg["relaunch_delay_s"], "Early return")
+    check(not {"ARM_OUT", "OFFBOARD_OUT", "SYNC_OUT", "MANUAL_BACK"}.intersection(begins),
+          "Wrong manual/automatic launch boundary")
+    schedule, = [e["execute_at"] for e in events if e["event"] == "BEGIN" and e["stage"] == "SYNC_BACK"]
+    ready = [e for e in events if e["event"] == "READY" and e["stage"] == "ARM_BACK"]
+    check({e["vehicle"] for e in ready} == set(NAMES), "Missing armed feedback")
     for name in NAMES:
         servo = (run/(name+"_uav_servo_serial.log")).read_text().splitlines()
         opened = "(0, 90, 90)" if name == "uav1" else "(90, 12, 90)"
@@ -272,9 +313,25 @@ def verify_result(site, path, run, controllers=None):
                                        "phase SETTLE", "phase HANDOFF", "phase HOME_LOCKED")] ==
               ["phase PAD_LOCKED", "phase ALIGN", "phase DESCEND", "phase SETTLE",
                "phase HANDOFF", "phase HOME_LOCKED"], "Unexpected landing sequence")
-        for stage in ("MANUAL_OUT", "MANUAL_BACK"):
+        check(sum(s.startswith("mock operator ready") for s in log) == 1, "Return needed operator input")
+        mode, = [s for s in log if s.startswith("mode request")]
+        arm, = [s for s in log if s.startswith("arm request")]
+        confirmed, = [float(s.split()[-1]) for s in log if s.startswith("arm confirmed")]
+        check(confirmed <= min(e["t"] for e in ready if e["vehicle"] == name),
+              "Service response mistaken for actual arm")
+        check(mode.startswith("mode request OFFBOARD") and arm.startswith("arm request True"),
+              "Unexpected request")
+        check(float(mode.split()[-1]) >= begins["OFFBOARD_BACK"] and
+              0. <= float(arm.split()[-1])-schedule < .15, "Wrong joint arming time")
+        goals = [tuple(map(float, s.split()[1:])) for s in log if s.startswith("goal ")]
+        route = site.routes[name]
+        check(len(goals) == 2*len(route.outbound), "Unexpected goal count")
+        first = goals[len(route.outbound)]
+        check(first[3] >= max(e["t"] for e in ready) and first[:3] == route.inbound[0][:3]
+              and first[2] == route.target[2], "Missing joint takeoff at delivery height")
+        for stage in ("MANUAL_OUT", "OFFBOARD_BACK", "SYNC_BACK", "ARM_BACK"):
             check(any(e.get("vehicle") == name and e["stage"] == stage and e["event"] == "READY"
-                      for e in events), "Skipped manual readiness")
+                      for e in events), "Skipped launch readiness")
     print("[mock] PASS  two flights, two independent controllers per aircraft, one ground release each")
 
 

@@ -2,7 +2,7 @@
 # Two private LAN interfaces, two ROS masters and two real base controllers. No hardware.
 set -eo pipefail
 cd "$(dirname "$0")/.."
-if (( $# == 0 )) || [[ $# == 1 && "$1" == --auto ]]; then
+if (( $# == 0 )) || [[ $# == 1 && ( "$1" == --auto || "$1" == --handover-fault || "$1" == --arm-reject ) ]]; then
     mode="${1:---split}"
     mkdir -p logs
     exec 8>logs/build.lock
@@ -42,7 +42,7 @@ base="$(cd "$(rospack find uav_ctrl)/../.." && pwd)"
 [[ -f "$base/scripts/demo_common.sh" ]] || { echo '请使用已构建的 uav_base_ws 源码工作空间' >&2; exit 2; }
 mkdir -p "$base/logs"
 mount -t tmpfs -o mode=1777 tmpfs "$base/logs"
-if [[ "$mode" == --auto ]]; then
+if [[ "$mode" == --auto || "$mode" == --handover-fault || "$mode" == --arm-reject ]]; then
     # Substitute the two hardware entry points only inside this private mount namespace.
     export PYTHONPYCACHEPREFIX=/tmp/test_bytecode
     mount --bind "$PWD/tests/mock_platform.py" "$PWD/src/dual_mission/src/dual_mission/lio.py"

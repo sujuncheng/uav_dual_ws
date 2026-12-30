@@ -4,11 +4,12 @@ from pathlib import Path
 import time
 
 from geometry_msgs.msg import PoseStamped, TwistStamped
-from mavros_msgs.msg import ExtendedState, State
+from mavros_msgs.msg import ExtendedState, State, SysStatus
 import rospy
 from std_msgs.msg import Bool, String
 
 from precision_mission.guard import check_reference_input, verify_graph
+from .aircraft import BATTERY
 from .network import local_master
 from .site import check_controller
 
@@ -33,7 +34,7 @@ def check_platform(site, name, peripherals=True, owner=None):
     sources = {
         "/uav_ctrl_node": ("uav_ctrl/state", "uav_ctrl/ready", "uav_ctrl/localization_status",
                            "mavros/setpoint_raw/local"),
-        "/mavros": ("mavros/state", "mavros/extended_state", "mavros/local_position/pose",
+        "/mavros": ("mavros/state", "mavros/extended_state", "mavros/sys_status", "mavros/local_position/pose",
                     "mavros/local_position/velocity_local"),
     }
     if peripherals:
@@ -64,10 +65,39 @@ def check_platform(site, name, peripherals=True, owner=None):
                   "precision/enable_vision", "uav_servo/command"):
         if pubs.get("/"+topic, []) != ([owner] if owner else []):
             raise RuntimeError("Unexpected command ownership on /"+topic)
+    for service in ("/mavros/set_mode", "/mavros/cmd/arming", "/mavros/cmd/land"):
+        if services.get(service) != ["/mavros"]:
+            raise RuntimeError("Expected local MAVROS service "+service)
     for service in ("land", "hover", "resume"):
         if services.get("/uav_ctrl/"+service) != ["/uav_ctrl_node"]:
             raise RuntimeError("Missing base controller service "+service)
     return master.lookupNode("/uav_ctrl_node")
+
+
+def _idle_failure(sample, wall):
+    """Distinguish missing evidence from a fresh state that forbids shutdown."""
+    if sample is None:
+        return "no message"
+    expires, valid, msg, stamp_age = sample
+    if wall > expires:
+        return "no recent update"
+    if stamp_age is not None:
+        return f"invalid stamp age={stamp_age:.3f}s"
+    if valid:
+        return None
+    if isinstance(msg, State):
+        return f"connected={msg.connected} armed={msg.armed} mode={msg.mode}"
+    if isinstance(msg, ExtendedState):
+        return f"landed_state={msg.landed_state} expected ON_GROUND(1)"
+    if isinstance(msg, SysStatus):
+        return "PX4 battery not present, enabled and healthy"
+    if isinstance(msg, PoseStamped):
+        p = msg.pose.position
+        return f"frame={msg.header.frame_id} xyz=({p.x:.4f},{p.y:.4f},{p.z:.4f})m"
+    if isinstance(msg, TwistStamped):
+        v = msg.twist.linear
+        return f"velocity=({v.x:.4f},{v.y:.4f},{v.z:.4f})m/s"
+    return f"value={msg.data}"
 
 
 def check_idle(timeout=10., controller_only=False):
@@ -91,23 +121,38 @@ def check_idle(timeout=10., controller_only=False):
         channels = {topic: spec for topic, spec in channels.items() if topic.startswith("/mavros/")}
         channels["/mavros/local_position/pose"] = (
             PoseStamped, .35, lambda m: m.header.frame_id == "map" and abs(m.pose.position.z) <= .30)
+    else:
+        # Diagnose a missing or incompatible SYS_STATUS before the first takeoff.
+        # Controller-only shutdown must not depend on battery health.
+        channels["/mavros/sys_status"] = (
+            SysStatus, 1.3, lambda m: bool(m.sensors_present & m.sensors_enabled & m.sensors_health & BATTERY))
     seen = {}
 
     def observe(msg, topic):
         _, age, valid = channels[topic]
-        fresh = not hasattr(msg, "header") or (msg.header.stamp.to_sec() > 0.
-                                                and -.08 <= rospy.get_time()-msg.header.stamp.to_sec() <= age)
-        seen[topic] = time.monotonic()+age if fresh and valid(msg) else 0.
+        bad_stamp = None
+        if hasattr(msg, "header"):
+            stamp = msg.header.stamp.to_sec()
+            delta = rospy.get_time()-stamp
+            if not (stamp > 0. and -.08 <= delta <= age):
+                bad_stamp = delta
+        seen[topic] = (time.monotonic()+age, bad_stamp is None and valid(msg), msg, bad_stamp)
 
     subscriptions = [rospy.Subscriber(topic, v[0], observe, callback_args=topic, queue_size=1)
                      for topic, v in channels.items()]
     try:
         deadline = time.monotonic()+timeout
         while True:
-            missing = [topic for topic in channels if seen.get(topic, 0.) < time.monotonic()]
+            wall = time.monotonic()
+            problems = []
+            for topic in channels:
+                problem = _idle_failure(seen.get(topic), wall)
+                if problem:
+                    problems.append(f"{topic} [{problem}]")
             if rospy.is_shutdown() or time.monotonic() >= deadline:
-                raise RuntimeError("Missing fresh grounded readiness: "+str(missing))
-            if not missing:
+                reason = ", ".join(problems) or "shutdown or timeout"
+                raise RuntimeError("Ground readiness not confirmed: "+reason)
+            if not problems:
                 return
             time.sleep(.05)
     finally:

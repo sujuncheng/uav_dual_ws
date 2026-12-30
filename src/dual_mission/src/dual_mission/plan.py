@@ -180,13 +180,10 @@ def load_run(run):
 
 def stages(route):
     n = len(route.outbound)
-    def launch(leg):
-        if route.vehicle["environment"] == "physical":
-            return ["MANUAL_"+leg]
-        return ["OFFBOARD_"+leg, "SYNC_"+leg, "ARM_"+leg]
-
-    return (["PREPARE"] + launch("OUT") +
+    out = (["MANUAL_OUT"] if route.vehicle["environment"] == "physical"
+           else ["OFFBOARD_OUT", "SYNC_OUT", "ARM_OUT"])
+    return (["PREPARE"] + out +
             ["OUT_%d" % i for i in range(1, n+1)] +
-            ["LAND_TARGET", "RELEASE", "CLOSE", "RESTART"] + launch("BACK") +
+            ["LAND_TARGET", "RELEASE", "CLOSE", "RESTART", "OFFBOARD_BACK", "SYNC_BACK", "ARM_BACK"] +
             ["BACK_%d" % i for i in range(n, 0, -1)] +
             ["ACQUIRE", "VISUAL_LAND", "COMPLETE"])

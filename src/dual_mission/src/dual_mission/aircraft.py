@@ -83,26 +83,33 @@ def call_once(service, kind, args, guard, before_send=None):
     """Bounded service call. Never retry an arming request of uncertain outcome."""
     rospy.wait_for_service(service, timeout=1.)
     proxy = rospy.ServiceProxy(service, kind)
-    result = []
-    finished = threading.Event()
+    result, errors = [], []
+    finished, cancelled = threading.Event(), threading.Event()
 
     def invoke():
         try:
             if before_send:
                 before_send()
+            if cancelled.is_set() or time.monotonic() >= end or rospy.is_shutdown():
+                raise StopMission("Request cancelled before dispatch")
             result.append(proxy(*args))
-        except (rospy.ServiceException, OSError, StopMission) as exc:
-            rospy.logerr("%s: %s", service, exc)
+        except Exception as exc:
+            errors.append(exc)
         finally:
             finished.set()
 
     guard()
     end = time.monotonic()+2.
     threading.Thread(target=invoke, daemon=True).start()
-    while not finished.wait(.025):
-        guard()
-        if time.monotonic() > end:
-            raise StopMission("Unconfirmed service: " + service)
+    try:
+        while not finished.wait(.025):
+            guard()
+            if time.monotonic() > end:
+                raise StopMission("Unconfirmed service: " + service)
+    finally:
+        cancelled.set()
+    if errors:
+        raise StopMission("%s: %s" % (service, errors[0])) from errors[0]
     if not result:
         raise StopMission("No response: " + service)
     return result[0]
@@ -120,9 +127,10 @@ class GroundLink(Link):
     def save(self, key, value):
         if self.monitor_ground:
             if key == "fcu" and (value.armed or not value.connected):
-                self.ground_fault = "Unexpected rearm or link loss on ground"
+                self.ground_fault = (f"Unexpected rearm or link loss on ground: connected={value.connected} "
+                                     f"armed={value.armed} mode={value.mode}")
             if key == "extended" and value.landed_state != ExtendedState.LANDED_STATE_ON_GROUND:
-                self.ground_fault = "Ground status withdrawn"
+                self.ground_fault = f"Ground status withdrawn: landed_state={value.landed_state}"
         super().save(key, value)
 
     def _extended(self, msg):
@@ -142,12 +150,22 @@ class GroundLink(Link):
                 raise StopMission("Missing airborne confirmation during pad approach")
         return super().flight_guard()
 
-    def on_ground(self):
+    def ground_error(self):
+        """Return the reason for rejecting this sample, or None for confirmed ground."""
         msg = self.get("extended", 1.3)
-        return (msg is not None and -.08 <= now()-msg.header.stamp.to_sec() <= 1.3 and
-                msg.landed_state == ExtendedState.LANDED_STATE_ON_GROUND)
+        if msg is None:
+            return "extended_state missing or no update within 1.30s"
+        age = now()-msg.header.stamp.to_sec()
+        if not -.08 <= age <= 1.3:
+            return f"extended_state stamp age={age:.3f}s outside [-0.08,1.30]s"
+        if msg.landed_state != ExtendedState.LANDED_STATE_ON_GROUND:
+            return f"landed_state={msg.landed_state} expected ON_GROUND(1) age={age:.3f}s"
+        return None
 
-    def ground_check(self, target, controller=None):
+    def on_ground(self):
+        return self.ground_error() is None
+
+    def ground_check(self, target, controller=None, *, departure_xy=None):
         """Gate actuator writes on independent ground, disarm, location and session evidence."""
         self.sync.guard()
         self.monitor_ground = True
@@ -159,7 +177,12 @@ class GroundLink(Link):
         if controller and self.state != controller:
             raise StopMission("Expected %s at rest, got %s" % (controller, self.state))
         if abs(pose.xyz[2]) > .30 or speed > .15:
-            raise StopMission("Unexpected motion or height on ground")
+            raise StopMission("Unexpected motion or height on ground: z=%.4fm speed=%.4fm/s" %
+                              (pose.xyz[2], speed))
+        if departure_xy is not None:
+            dxy = distance(pose.xyz, departure_xy)
+            if dxy > .18:
+                raise StopMission("Return airframe outside departure radius: dxy=%.4fm" % dxy)
         if target:
             outlet = pose.xyz + pose.rotation @ self.servo["position_flu_m"]
             if distance(outlet, self.route.target) > self.cfg["ground_xy_m"]:

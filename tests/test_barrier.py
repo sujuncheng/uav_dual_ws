@@ -136,6 +136,16 @@ class TestBarrier(unittest.TestCase):
         with self.assertRaisesRegex(Abort, "different arming time"):
             b.accept("uav2", msg, 1.1, 10.1)
 
+    def test_joint_arm_rejects_late_sync_veto(self):
+        b = self.b
+        b.step = b.steps.index("SYNC_BACK")
+        msg = self.report("uav2", 1.2)
+        msg.error = "Ground status withdrawn"
+        b.step += 1
+        self.assertEqual(b.stage, "ARM_BACK")
+        with self.assertRaisesRegex(Abort, "Ground status withdrawn"):
+            b.accept("uav2", msg, 1.22, 10.22)
+
     def test_error_votes_veto_progress(self):
         self.b.step = self.b.steps.index("RELEASE")
         msg = self.report("uav2", 1.1)

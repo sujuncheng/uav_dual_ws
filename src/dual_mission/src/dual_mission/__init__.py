@@ -1,1 +1,1 @@
-"""Dual-aircraft coordination for isolated SITL and manually armed physical platforms."""
+"""Dual-aircraft coordination for SITL and physical flights with synchronized return."""

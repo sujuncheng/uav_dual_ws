@@ -8,13 +8,15 @@ import sys
 import time
 
 from geometry_msgs.msg import PoseStamped, TwistStamped
-from mavros_msgs.msg import ExtendedState, PositionTarget, State
-from mavros_msgs.srv import CommandTOL, CommandTOLResponse
+from mavros_msgs.msg import ExtendedState, PositionTarget, State, SysStatus
+from mavros_msgs.srv import (CommandBool, CommandBoolResponse, CommandTOL, CommandTOLResponse,
+                             SetMode, SetModeResponse)
 from nav_msgs.msg import Odometry
 import rospy
 from sensor_msgs.msg import CameraInfo, Image
 from std_msgs.msg import Int32, Int32MultiArray, String
 
+from dual_mission.msg import Progress
 from dual_mission.site import load_site
 from precision_mission.geometry import Pose
 from uav_cam.configuration import read_intrinsics
@@ -45,6 +47,21 @@ def fcu(name):
                  ("Odometry", source), ("mavros/odometry/out", bridge))]
     target, arm_time = None, None
     free_yaw_observed = False
+    health_pub = publisher("mavros/sys_status", SysStatus)
+    battery, prearm = 1 << 25, 1 << 28
+    health = SysStatus(sensors_present=battery, sensors_enabled=battery, sensors_health=battery | prearm)
+    health_time, awaiting_armed, rise_started = 0., None, None
+    handover_fault = (ROOT/"handover-fault").exists()
+    reject_arm = (ROOT/"arm-reject").exists() and name == "uav2"
+    ground_withdrawn = False
+
+    def progress(msg):
+        nonlocal ground_withdrawn
+        if msg.stage == "OFFBOARD_BACK" and msg.ready:
+            ground_withdrawn = True
+
+    if handover_fault and name == "uav2":
+        rospy.Subscriber("/uav2/progress", Progress, progress)
 
     def command(msg):
         nonlocal target, free_yaw_observed
@@ -60,11 +77,32 @@ def fcu(name):
     def phase(msg):
         nonlocal arm_time
         print("phase", msg.data, flush=True)
-        if msg.data in ("MANUAL_OUT", "MANUAL_BACK"):
-            # Only change the synthetic state. There are no arming or set_mode services in this graph.
+        if msg.data == "MANUAL_OUT":
+            # Only the first launch has a mock pilot. The second requires real ROS service calls.
             arm_time = time.monotonic() + (.35 if name == "uav1" else 1.05)
         if msg.data == "REPLACE_CONTROLLER":
             (ROOT/name/"replace").touch()
+
+    def switch_mode(request):
+        print("mode request", request.custom_mode, time.time(), flush=True)
+        if not (ROOT/name/"replace").exists() or state.armed or request.custom_mode != "OFFBOARD":
+            return SetModeResponse(mode_sent=False)
+        state.mode = "OFFBOARD"
+        if handover_fault and name == "uav1":
+            health.sensors_health = battery  # Hold the peer while uav2 loses ground confirmation.
+        return SetModeResponse(mode_sent=True)
+
+    def arm(request):
+        nonlocal awaiting_armed
+        print("arm request", request.value, time.time(), flush=True)
+        if reject_arm:
+            time.sleep(.18)  # The other FCU has already confirmed by the time this one rejects.
+        if (reject_arm or not request.value or awaiting_armed or state.armed or state.mode != "OFFBOARD"
+                or not (ROOT/name/"replace").exists() or ground.landed_state != 1):
+            return CommandBoolResponse(success=False, result=2)
+        # A positive service response precedes actual FCU state and controller readiness.
+        awaiting_armed = time.monotonic() + (.22 if name == "uav2" else .04)
+        return CommandBoolResponse(success=True, result=0)
 
     def land(_request):
         q = pose.pose.orientation
@@ -73,6 +111,11 @@ def fcu(name):
         return CommandTOLResponse(success=True, result=0)
 
     rospy.Service("/mavros/cmd/land", CommandTOL, land)
+    rospy.Service("/mavros/set_mode", SetMode, switch_mode)
+    rospy.Service("/mavros/cmd/arming", CommandBool, arm)
+    rospy.Subscriber("/uav_ctrl/cmd_pose", PoseStamped,
+                     lambda m: print("goal", m.pose.position.x, m.pose.position.y,
+                                     m.pose.position.z, time.time(), flush=True))
     rospy.Subscriber("/mavros/setpoint_raw/local", PositionTarget, command)
     rospy.Subscriber("/precision/phase", String, phase)
     rate = rospy.Rate(40)
@@ -81,6 +124,11 @@ def fcu(name):
             arm_time = None
             state.mode, state.armed = "OFFBOARD", True
             print("mock operator ready", time.time(), flush=True)
+        if awaiting_armed and time.monotonic() >= awaiting_armed:
+            awaiting_armed, state.armed = None, True
+            rise_started = time.monotonic()
+            print("arm confirmed", time.time(), flush=True)
+        speed.twist.linear.z = 0.
         if state.mode == "AUTO.LAND":
             p.z = max(0., p.z-.0125)
             if not p.z:
@@ -95,8 +143,16 @@ def fcu(name):
                 if not target.type_mask & PositionTarget.IGNORE_YAW:
                     pose.pose.orientation.z = math.sin(target.yaw/2.)
                     pose.pose.orientation.w = math.cos(target.yaw/2.)
-        ground.landed_state = 1 if p.z < .01 else 2
+        if rise_started is not None and time.monotonic()-rise_started < .32:
+            # Reproduce the field handover: air and >0.15 m/s before both HOVER reports.
+            p.z = .03 + .22*(time.monotonic()-rise_started)
+            speed.twist.linear.z = .22
+        ground.landed_state = 1 if p.z < .01 and not ground_withdrawn else 2
         stamp = rospy.Time.now()
+        if time.monotonic() >= health_time:
+            health.header.stamp = stamp
+            health_pub.publish(health)
+            health_time = time.monotonic()+1.
         for pub, msg in channels:
             msg.header.stamp = stamp
             pub.publish(msg)

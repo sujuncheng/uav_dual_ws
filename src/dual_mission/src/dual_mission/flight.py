@@ -13,6 +13,7 @@ class RoundTrip(PrecisionFlight):
         self.sync, self.plan = io.sync, io.route
         super().__init__(io, io.route.vehicle, dict(io.cfg, landing=landing))
         self.drop_attempted = False
+        self.delivery_complete = False
         self.pad = None
         self.landed = False
         self.land_time = 0.
@@ -106,6 +107,7 @@ class RoundTrip(PrecisionFlight):
         io.phase("CLOSE")
         io.write_servo(False, safe)
         self.sync.wait("CLOSE", safe)
+        self.delivery_complete = True
 
     def home(self):
         io = self.link
