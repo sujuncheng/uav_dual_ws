@@ -6,7 +6,7 @@
 
 **实机适配**在两台机载电脑上都运行 `bash start_physical.sh`，程序按 `config/local/physical/team.yaml` 中的 IP 识别机号、配置 ROS 网络、启动本机设备并配对。每台电脑有独立的 ROS Master，同步任务阶段、进度和投放补偿后的末段终点。两个航段都需要飞手手动解锁、切入 OFFBOARD。默认关闭任务授权，详见[双机实机部署与验收](docs/deployment.md)。已通过隔离双机接口测试，尚未进行实机飞行。
 
-[本轮双机回放](docs/results/pose_ref_flight.html) · [固定落点仿真与故障测试](docs/validation.md#固定落点回归) · [初始化本地参数](#初始化本地参数) · [航线模板](src/dual_mission/config/mission.yaml) · [降落模板](src/precision_bringup/config/precision.yaml)
+[本轮双机回放](docs/results/pose_ref_flight.html) · [固定落点仿真与故障测试](docs/validation.md#固定落点回归) · [初始化本地参数](#初始化本地参数) · [单机视觉测试](#单机视觉测试) · [航线模板](src/dual_mission/config/mission.yaml) · [降落模板](src/precision_bringup/config/precision.yaml)
 
 ## 初始化本地参数
 
@@ -164,6 +164,25 @@ bash start_sim.sh --mission docs/results/variant.yaml --gui --view both
 **失效处理**。从采样至移交，检查每对相邻位姿。位置跳变超过 10 cm 或偏航跳变超过 12° 会中止。跟踪时短时导航变旧或倾角超限先进入 `HOLD`，位置或速度超过 0.35 秒未更新、定位异常、越界、协同失联或锁点后 45 秒超时均中止。锁点超时包含等候另一架和控制权交接。连续位置参考的时限取 0.30 秒和 `pose_timeout` 的较小值。底座断流回悬停或控制权丢失后，本次任务不会恢复旧参考。空中中止不等于已经落地，实机须由飞手确认状态并接管。
 
 此流程适用于固定的水平码板。`pad_z_m` 表示场地预期板面高度，用于预检和排除错误观测。锁点后不再根据图像调整落点，缓慢定位漂移、图像时延、印刷尺寸和外参误差都会影响结果。参见[角点解算](src/precision_vision/src/precision_vision/plane.py)、[图像与位姿配对](src/precision_mission/src/precision_mission/link.py)、[锁点与校位](src/precision_mission/src/precision_mission/guidance.py)和[双机放行](src/dual_mission/src/dual_mission/flight.py)。
+
+## 单机视觉测试
+
+在已编译的工作空间中运行 [start_vision.sh](start_vision.sh)。默认只启动底座相机和 ArUco 识别，必要时自动启动本机 ROS Master。收到第一对同步图像和 `CameraInfo` 后开始持续识别，无需对机、飞控、定位、控制器、舵机或任务授权。
+
+```bash
+cd ~/uav_dual_ws
+bash start_vision.sh --view
+```
+
+`--view` 打开 rqt_image_view 并选中 `/precision/debug_image`。无桌面的终端可直接执行 `bash start_vision.sh`，终端会打印码号、像素偏差及相机系 XYZ。默认按本机 IP 选择 `team.yaml` 中的机体，单机调试也可用 `--local uav1` 或 `--local uav2` 直接选择。
+
+| 使用场景 | 命令示例 |
+|---|---|
+| 确认所用机体、码板、内参和话题，不打开设备 | `bash start_vision.sh --local uav1 --check` |
+| 本机已有相机发布图像，仅启动识别 | `bash start_vision.sh --local uav1 --vision-only --view` |
+| 还没有标定或配置场地，先检查样图识别和像素偏差 | `bash start_vision.sh --base-vehicle ~/uav_base_ws/config/vehicles/uav_l --pixel-only --view` |
+
+按 `Ctrl+C` 结束。请先退出视觉测试再运行双机任务。详见[参数、偏差方向和检查方法](docs/deployment.md#单机视觉测试)和[识别预览截图](docs/images/vision_test.png)。
 
 ## 实机接入
 

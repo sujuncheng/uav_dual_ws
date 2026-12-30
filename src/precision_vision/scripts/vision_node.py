@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Process only the newest synchronized raw image when requested by the mission."""
+"""Process the newest synchronized image on mission request or continuously on the bench."""
 from collections import deque
 from pathlib import Path
 import time
@@ -15,7 +15,7 @@ from precision_vision.detector import Detection, Detector
 from precision_vision.model import Board, Camera, load_yaml
 from precision_vision.msg import LandingTarget
 from precision_vision.overlay import annotate
-from precision_vision.profile import base_camera
+from precision_vision.profile import base_camera, inspection_profile
 
 
 def view_pixels(image):
@@ -57,10 +57,18 @@ class Vision:
         self.expected = None
         image_topic, info_topic = "/usb_cam/image_raw", "/usb_cam/camera_info"
         self.frame = "camera_optical_frame"
-        if path:
+        self.standalone = rospy.get_param("~standalone", False)
+        vehicle = rospy.get_param("~base_vehicle", "")
+        if self.standalone and vehicle:
+            board, camera = inspection_profile(vehicle, path)
+            self.detector = Detector(board)
+            image_topic, info_topic = camera["image_topic"], camera["info_topic"]
+            self.frame = camera["frame_id"]
+            self.expected = camera.get("intrinsics")
+            self.metric = self.expected is not None
+        elif path:
             data = load_yaml(path)
             self.detector = Detector(Board(**data["board"]))
-            vehicle = rospy.get_param("~base_vehicle", "")
             if vehicle:
                 if set(data) != {"board"}:
                     raise ValueError("实机 vehicle.yaml 只允许 board，请核对底座档案和迁移状态")
@@ -79,7 +87,7 @@ class Vision:
         else:
             self.detector = Detector(Board(0.07, 0.20, 0.70))
             self.metric = False
-        self.enabled = rospy.get_param("~standalone", False)
+        self.enabled = self.standalone
         self.frames = deque(maxlen=1)
         self.last = rospy.Time()
         self.target = rospy.Publisher("/precision/target", LandingTarget, queue_size=1)
@@ -95,6 +103,10 @@ class Vision:
         info = message_filters.Subscriber(info_topic, CameraInfo, queue_size=4)
         self.sync = message_filters.TimeSynchronizer([image, info], queue_size=5)
         self.sync.registerCallback(lambda im, ci: self.frames.append((im, ci)))
+        if self.standalone:
+            self.last_input = time.monotonic()
+            rospy.loginfo("持续识别 %s + %s  frame=%s  %s", image_topic, info_topic, self.frame,
+                          "像素及相机系 XYZ" if self.metric else "仅像素")
 
     def on_phase(self, msg):
         self.phase = msg.data
@@ -116,17 +128,29 @@ class Vision:
             self.enabled = msg.data
             rospy.loginfo("Landing detector enabled=%s", self.enabled)
 
+    def report(self, header, result, outlines=None):
+        self.target.publish(message(header, result, outlines))
+        if self.standalone:
+            detail = "id=%s" % (result.ids,)
+            if result.delta is not None:
+                detail += "  du=%+.1f dv=%+.1f px" % result.delta
+            if result.camera_m is not None:
+                detail += "  camera XYZ=(%+.3f, %+.3f, %.3f) m" % result.camera_m
+            rospy.loginfo_throttle(1., "[ArUco] %s  %s", result.reason, detail)
+
     def process(self, image, info):
         header = image.header
         if header.stamp <= self.last:
             return
         self.last = header.stamp
+        if self.standalone:
+            self.last_input = time.monotonic()
         if (header.frame_id != self.frame or info.header.frame_id != self.frame
                 or (image.width, image.height) != (info.width, info.height)
                 or not -0.05 <= (rospy.Time.now() - header.stamp).to_sec() <= 0.4):
             self.ready.publish(False)
             if self.enabled:
-                self.target.publish(message(header, Detection("frame_or_stamp_mismatch")))
+                self.report(header, Detection("frame_or_stamp_mismatch"))
             return
         try:
             camera = Camera.from_info(info) if self.metric and info.K[0] else None
@@ -139,12 +163,12 @@ class Vision:
                 result = self.detector.detect(mono(pixels, image.encoding), camera,
                                               allow_satellite=False, outlines=outlines)
                 if self.enabled:
-                    self.target.publish(message(header, result, outlines))
+                    self.report(header, result, outlines)
             self.preview(image, pixels, camera, result, outlines)
         except (ValueError, TypeError, cv2.error) as exc:
             self.ready.publish(False)
             if self.enabled:
-                self.target.publish(message(header, Detection("invalid_camera")))
+                self.report(header, Detection("invalid_camera"))
             rospy.logwarn_throttle(2, "Rejected camera data: %s", exc)
 
     def run(self):
@@ -156,6 +180,8 @@ class Vision:
                     continue
                 self.process(image, info)
             else:
+                if self.standalone and time.monotonic() - self.last_input > 4.:
+                    rospy.logwarn_throttle(5., "未收到新的同步帧，请检查相机、原图和 CameraInfo 的话题与时间戳")
                 time.sleep(0.005)
 
 

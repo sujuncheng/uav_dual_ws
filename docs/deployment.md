@@ -126,6 +126,31 @@ bash start_camera.sh --vehicle config/vehicles/uav1 --calibrate
 
 入口将机体目录传给 `uav_cam/camera.launch` 的 `vehicle` 参数，每台电脑只启动一个采集节点。即使打开 `publish_rectified`，识别也只使用 `image_topic` 原图与 `info_topic`。调试单机时可单独执行底座的 `start_camera.sh --vehicle ...`，正式使用双机入口前先关闭它。相机时间戳取自底座 OpenCV 读帧返回时的 ROS 时间，不能反映硬件曝光与传输延迟。现场需检查时间同步、采集缓冲和悬停时的定位波动。
 
+### 单机视觉测试
+
+在机载电脑上进入 `~/uav_dual_ws`。日常使用 `bash start_vision.sh --view`，只启动底座相机、持续识别和可选的 rqt_image_view 窗口。无需对机在线或事先启动 base 的飞行程序，`physical_verified` 可以保持 `false`。不要与正在运行的双机任务混用。
+
+```bash
+cd ~/uav_dual_ws
+# 台架上可直接选机号，省略 --local 时按本机 IP 匹配
+bash start_vision.sh --local uav1 --check
+bash start_vision.sh --local uav1 --view
+```
+
+- **按机号测试**　默认从 `config/local/physical/team.yaml` 找到 `base_vehicle`，读取该机 `camera/camera.yaml`、内参和场地 `uav1/vehicle.yaml` 或 `uav2/vehicle.yaml` 中的码板尺寸。`--local` 无需配置两机 IP。换场地可在命令末尾追加目录。`--base-vehicle PATH` 临时覆盖机体路径，相对路径从当前终端目录解析。
+- **已经启动相机**　使用 `bash start_vision.sh --local uav1 --vision-only --view`。在同一本机 ROS Master 上，原图和 `CameraInfo` 各需要一个发布者，话题、帧名和内参需与所选档案一致，两条消息的时间戳需相同。退出识别后保留原相机。
+- **尚未标定**　使用 `bash start_vision.sh --base-vehicle ~/uav_base_ws/config/vehicles/uav_l --pixel-only --view`，将示例机体名替换为自己的目录。此组合只需该机 `camera/camera.yaml`。以[仓库样图](../src/precision_vision/data/aruco.png)的相对布局估算板心，忽略尺寸和内参，`metric_valid=false`，米制坐标为 `NaN`。此时 `/precision/camera_ready` 也保持 `false`，它表示已校验内参。缺少标定时默认模式会报错，只有显式选择 `--pixel-only` 才进入像素模式。
+- **无图形环境**　省略 `--view`。终端每秒报告一次识别状态。需要预览时使用带桌面或 X11 转发的终端，并安装 `ros-noetic-rqt-image-view`。
+- **退出**　按 `Ctrl+C`。测试结束后再运行 `bash start_physical.sh`。正式任务保持原来的阶段控制，返航采样时才启用检测。
+
+预览中的青色十字为参考中心，橙色圆圈为码板中心，绿色轮廓为实际识别出的码。`/precision/target` 的 `du` 向右为正，`dv` 向下为正。米制模式以标定主点为参考，像素模式以图像几何中心为参考。`metric_valid=true` 时，`center_camera` 表示从相机光心指向板心的向量，X 向右、Y 向下、Z 沿镜头朝前，单位为米。单机测试不依赖机体安装外参，不会输出 `map` 落点或控制指令。正式任务仍严格检查安装外参。
+
+下图使用仓库样图生成的测试视频，显示相机主点、板心和五个识别框。底部读数来自测试视频的内参和预设几何关系，实机需要自己的标定数据。
+
+![单机 ArUco 实时识别，五个小码、水平和垂直偏差、相机坐标](images/vision_test.png)
+
+### 离线单张图片
+
 若已保存本机同分辨率的原始图像，可在不连接飞控的情况下离线检查识别与米制偏差。将下列路径替换成本机实际路径。
 
 ```bash

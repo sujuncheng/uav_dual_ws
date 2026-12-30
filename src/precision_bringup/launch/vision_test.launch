@@ -1,0 +1,20 @@
+<launch>
+  <!-- No mission or servo bridge. An empty board path selects the pixel-only detector. -->
+  <arg name="base_vehicle"/>
+  <arg name="vehicle_file" default=""/>
+  <arg name="vision_only" default="false"/>
+  <arg name="view" default="false"/>
+  <include unless="$(arg vision_only)" file="$(find uav_cam)/launch/camera.launch">
+    <arg name="vehicle" value="$(arg base_vehicle)"/>
+    <arg name="raw_only" value="$(eval arg('vehicle_file') == '')"/>
+    <arg name="publish_tf" value="false"/>
+    <arg name="publish_rectified" value="false"/>
+  </include>
+  <include file="$(find precision_vision)/launch/vision.launch">
+    <arg name="base_vehicle" value="$(arg base_vehicle)"/>
+    <arg name="vehicle_file" value="$(arg vehicle_file)"/>
+    <arg name="standalone" value="true"/>
+  </include>
+  <node if="$(arg view)" pkg="precision_bringup" type="dual_image_view.py"
+        name="precision_view" args="/precision/debug_image inspection debug" output="screen"/>
+</launch>

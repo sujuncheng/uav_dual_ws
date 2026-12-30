@@ -1,14 +1,14 @@
 #!/usr/bin/env python3
-"""Launch the standard rqt ImageView plugin with per-window geometry for this SITL session."""
+"""Place the standard rqt ImageView plugin for single-camera inspection or dual SITL."""
 import sys
 
 from rqt_gui.main import Main
 
 
 class Viewer(Main):
-    def __init__(self, panel, both):
+    def __init__(self, topic, panel, both):
         super().__init__(settings_filename="dual_" + panel)
-        self.panel, self.both = panel, both
+        self.topic, self.panel, self.both = topic, panel, both
 
     def create_application(self, argv):
         app = super().create_application(argv)
@@ -23,6 +23,14 @@ class Viewer(Main):
             window = windows[0]
             screen = app.screenAt(QCursor.pos()) or app.primaryScreen()
             area = screen.availableGeometry()
+            if self.panel == "inspection":
+                # The default ImageView window can leave less than 100 px for the picture.
+                width = min(1120, int(area.width() * .9))
+                height = min(int(area.height() * .87), int(width * .75) + 108)
+                window.resize(width, height)
+                window.move(area.center() - window.rect().center())
+                window.setWindowTitle("ArUco  |  " + self.topic)
+                return
             vehicle, mode = self.panel.split("_")
             cols = 2 if self.both else 1
             height = max(240, min(630, area.height()//2 - 46))
@@ -47,6 +55,7 @@ def arguments(parser):
 
 
 if __name__ == "__main__":
-    topic, pane, group = sys.argv[1:]
-    sys.exit(Viewer(pane, group == "both").main(
+    # roslaunch adds __name and __log remappings after the positional arguments.
+    topic, pane, group = sys.argv[1:4]
+    sys.exit(Viewer(topic, pane, group == "both").main(
         [sys.argv[0], topic], standalone="rqt_image_view/ImageView", plugin_argument_provider=arguments))

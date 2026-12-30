@@ -122,7 +122,7 @@ roslaunch --sigint-timeout=4 --sigterm-timeout=2 dual_mission field.launch \
 launch=$!
 run_task python3 scripts/check_field.py "$run" "$launch"
 show_image() {
-    python3 scripts/viewer.py "/$1/$2" "$1_$3" "$view" >"$run/rqt_$1_$3.log" 2>&1 &
+    python3 src/precision_bringup/scripts/dual_image_view.py "/$1/$2" "$1_$3" "$view" >"$run/rqt_$1_$3.log" 2>&1 &
     viewers+=("$!")
 }
 for name in uav1 uav2; do
