@@ -1,5 +1,6 @@
 """Supervise only the local aircraft. The pilot alone owns flight and servo commands."""
 import fcntl
+import json
 from pathlib import Path
 import shutil
 import signal
@@ -108,7 +109,7 @@ class Deployment:
             if key not in skip and child.poll() is not None:
                 raise RuntimeError("%s 意外退出 (%d)，检查 %s" % (key, child.returncode, self.log))
 
-    def wait(self, label, condition, timeout, skip=()):
+    def wait(self, label, condition, timeout, skip=(), missing=None):
         deadline = time.monotonic()+timeout
         print("[deploy]", label)
         while True:
@@ -116,7 +117,8 @@ class Deployment:
             if condition():
                 return
             if time.monotonic() >= deadline or rospy.is_shutdown():
-                raise RuntimeError("等待超时或 ROS 退出，"+label)
+                detail = "，缺少 " + ", ".join(missing) if missing else ""
+                raise RuntimeError("等待超时或 ROS 退出，"+label+detail)
             time.sleep(.15)
 
     def run_check(self, key, args, timeout):
@@ -129,8 +131,12 @@ class Deployment:
     def master_ready(self):
         if not master_port(self.site.team[self.name]["ip"]):
             return False
-        self.master = local_master(self.site, self.name)
-        return self.master.hasParam("/run_id")
+        try:
+            self.master = local_master(self.site, self.name)
+            return self.master.hasParam("/run_id")
+        except (ConnectionError, socket.timeout):
+            # roscore may listen on TCP before its XML-RPC interface is ready.
+            return False
 
     def start_master(self):
         if not master_port(self.site.team[self.name]["ip"]):
@@ -155,6 +161,20 @@ class Deployment:
         pubs = dict(self.master.getSystemState()[0])
         return all(pubs.get(t) for t in topics)
 
+    def wait_interfaces(self, label, timeout, publishers, subscribers=(), services=()):
+        """Wait for all registrations in one snapshot, then check_platform verifies owners."""
+        missing = []
+
+        def registered():
+            graph = self.master.getSystemState()
+            missing.clear()
+            for group, expected in zip(graph, (publishers, subscribers, services)):
+                nodes = dict(group)
+                missing.extend(topic for topic in expected if not nodes.get(topic))
+            return not missing
+
+        self.wait(label, registered, timeout, missing=missing)
+
     def start_controller(self, returning=False):
         if load_site(self.site.folder, self.name).fingerprint(self.name) != self.site.fingerprint(self.name):
             raise RuntimeError("实机参数在运行中发生变化")
@@ -166,8 +186,11 @@ class Deployment:
         self.launch("controller", ["roslaunch", "--wait", "uav_ctrl", "ctrl.launch",
                                    "config_file:="+str(self.control), "if_physical:=true",
                                    "use_ext_odom:=true", "sim_auto_start:=false"])
-        self.wait("底座控制器", lambda: self.published("/uav_ctrl/state", "/uav_ctrl/localization_status",
-                                                   "/mavros/setpoint_raw/local", "/uav_ctrl/ready"), 20)
+        self.wait_interfaces("底座控制器", 20,
+                             ("/uav_ctrl/state", "/uav_ctrl/localization_status", "/uav_ctrl/ready",
+                              "/mavros/setpoint_raw/local", "/uav_ctrl/accepted_stamp", "/uav_ctrl/cancelled_stamp"),
+                             ("/uav_ctrl/cmd_pose_ref", "/uav_ctrl/goal_heartbeat"),
+                             ("/uav_ctrl/land", "/uav_ctrl/hover", "/uav_ctrl/resume"))
         current = check_platform(self.site, self.name, peripherals=returning,
                                  owner=self.owner if returning else None)
         if current == self.controller:
@@ -188,9 +211,9 @@ class Deployment:
         self.start_controller()
         self.launch("peripherals", self.cli+["--peripherals", self.name, self.site.folder])
         camera = self.site.routes[self.name].vehicle["camera"]
-        self.wait("相机、视觉与舵机串口桥", lambda: self.published(
-            camera["image_topic"], camera["info_topic"], "/precision/camera_ready",
-            "/precision/target", "/uav_servo/ack"), 45)
+        self.wait_interfaces("相机、视觉与舵机串口桥", 45,
+                             (camera["image_topic"], camera["info_topic"], "/precision/camera_ready",
+                              "/precision/target", "/uav_servo/ack"), ("/uav_servo/command",))
         print("[deploy] 外设话题已发布，开始地面预检（飞控、定位和相机就绪，最长 20 秒）")
         check_idle(timeout=20.)
         if check_platform(self.site, self.name) != self.controller:
@@ -229,6 +252,28 @@ class Deployment:
         self.stop("controller")
         self.start_controller(returning=True)
 
+    def flight_error(self, token, codes):
+        """Read evidence only from this deployment, never from the most recent folder."""
+        session = self.site.authorize(token)
+        root = self.log.parent
+        pilot = root/("physical_"+self.name)/session/"abort.txt"
+        events = root/"physical_leader"/session/"events.jsonl"
+        try:
+            if self.name == "uav1" and events.is_file():
+                last = json.loads(events.read_text(encoding="utf-8").splitlines()[-1])
+                if last.get("event") == "ABORT":
+                    return str(last["reason"])
+        except (OSError, ValueError, IndexError, AttributeError, KeyError):
+            pass
+        try:
+            reason = pilot.read_text(encoding="utf-8").strip()
+            if reason:
+                return reason
+        except (OSError, UnicodeError):
+            pass
+        return "批次 %s 退出码 %s，请检查本轮任务日志 %s" % (
+            session, dict(zip(("pilot", "leader"), codes)), self.log)
+
     def flight(self, token):
         check_idle()
         if check_platform(self.site, self.name) != self.controller:
@@ -243,7 +288,7 @@ class Deployment:
                 self.healthy(("pilot", "leader"))
                 codes = [task.poll() for task in tasks]
                 if any(code not in (None, 0) for code in codes) or rospy.is_shutdown():
-                    raise RuntimeError("双机任务异常结束，请核对两机状态")
+                    raise RuntimeError("双机任务异常结束，请核对两机状态。"+self.flight_error(token, codes))
                 if all(code == 0 for code in codes):
                     if not replaced:
                         raise RuntimeError("任务缺少返航控制器交接")
@@ -300,13 +345,21 @@ def deploy(site, name, prepare=False):
         app = Deployment(site, name)
         for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
             signal.signal(sig, interrupt)
+        completed = False
         try:
             app.start_platform()
             token = app.pair(prepare)
             if not prepare:
                 app.flight(token)
+            completed = True
         finally:
             for sig in (signal.SIGINT, signal.SIGHUP, signal.SIGTERM):
                 signal.signal(sig, signal.SIG_IGN)
-            app.shutdown()
+            try:
+                app.shutdown()
+            except Exception as cleanup:
+                if completed:
+                    raise
+                # An airborne cleanup veto must never replace the first mission error.
+                print("[deploy] 退出复核未通过，以下为次生错误。", cleanup, file=sys.stderr)
     return 0

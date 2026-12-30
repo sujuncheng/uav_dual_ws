@@ -209,12 +209,16 @@ class TestAutomaticReturn(unittest.TestCase):
             self.relaunch.hovering()
 
     @patch("dual_mission.flight.RoundTrip.at_waypoint", return_value=True)
-    def test_cannot_leave_target_without_airborne_evidence(self, _stable):
+    def test_cannot_leave_either_vertical_takeoff_without_airborne_evidence(self, _stable):
         pilot = PhysicalPilot.__new__(PhysicalPilot)
         pilot.sync, pilot.link, pilot.plan = self.io.sync, self.io, self.io.route
-        pilot.sync.stage = "BACK_1"
-        self.assertFalse(pilot.at_waypoint())
-        self.ext.landed_state = ExtendedState.LANDED_STATE_IN_AIR
-        self.assertTrue(pilot.at_waypoint())
-        self.ext.header.stamp = Time.from_sec(8.)
-        self.assertFalse(pilot.at_waypoint())
+        for stage in ("OUT_1", "BACK_1"):
+            pilot.destination_stage = pilot.sync.stage = stage
+            self.ext.header.stamp = Time.from_sec(9.9)
+            for landed in (ExtendedState.LANDED_STATE_ON_GROUND, ExtendedState.LANDED_STATE_TAKEOFF):
+                self.ext.landed_state = landed
+                self.assertFalse(pilot.at_waypoint())
+            self.ext.landed_state = ExtendedState.LANDED_STATE_IN_AIR
+            self.assertTrue(pilot.at_waypoint())
+            self.ext.header.stamp = Time.from_sec(8.)
+            self.assertFalse(pilot.at_waypoint())

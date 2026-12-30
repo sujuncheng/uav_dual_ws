@@ -146,6 +146,18 @@ class TestBarrier(unittest.TestCase):
         with self.assertRaisesRegex(Abort, "Ground status withdrawn"):
             b.accept("uav2", msg, 1.22, 10.22)
 
+    def test_transition_veto_preserves_first_failure_instead_of_waiting_for_heartbeat(self):
+        b = self.b
+        msg = self.report("uav1", 1.1)
+        msg.error = "Readiness withdrawn at OUT_2"
+        b.step += 1
+        with self.assertRaisesRegex(Abort, "uav1 OUT_2.*Readiness withdrawn"):
+            b.accept("uav1", msg, 1.12, 10.12)
+        self.assertFalse(b.accept("uav1", msg, 1.2+b.cfg["heartbeat_timeout_s"], 12.))
+        msg.error = ""
+        self.assertFalse(b.accept("uav1", msg, 1.12, 10.12))
+        self.assertFalse(b.reports)
+
     def test_error_votes_veto_progress(self):
         self.b.step = self.b.steps.index("RELEASE")
         msg = self.report("uav2", 1.1)

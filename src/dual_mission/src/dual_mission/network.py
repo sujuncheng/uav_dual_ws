@@ -94,7 +94,7 @@ def check_pair(site, timeout=45., negotiate=False):
 
     sub = rospy.Subscriber(inbound, remote_kind, receive, queue_size=2, tcp_nodelay=True)
     deadline = time.monotonic()+timeout
-    count = 0
+    count = dropped = consecutive = 0
     previous = last = done = None
     ages = []
     try:
@@ -107,6 +107,20 @@ def check_pair(site, timeout=45., negotiate=False):
                         if (packet._connection_header.get("callerid") != peer or packet.stage != "CHECK"
                                 or packet.step not in (0, 1)):
                             raise RuntimeError("Peer role or check mode mismatch")
+                        stamp = packet.header.stamp
+                        age = received-stamp.to_sec()
+                        if (not stamp or age < -.05 or age > site.cfg["heartbeat_timeout_s"] or
+                                (previous is not None and stamp < previous)):
+                            raise RuntimeError("Peer clock or link invalid: age=%.3fs, previous=%s stamp=%s" %
+                                               (age, previous, stamp))
+                        if age > .20 or stamp == previous:
+                            # A delayed/duplicate CHECK frame never counts or sets the session.
+                            dropped += 1
+                            consecutive += 1
+                            if consecutive >= 3:
+                                raise RuntimeError("Repeated stale or duplicate CHECK frames: age=%.3fs" % age)
+                            continue
+                        consecutive = 0
                         if negotiate and not token:
                             if not re.fullmatch(re.escape(prefix)+r"[0-9a-f]{24}", packet.run_id):
                                 raise RuntimeError("对机未进入同一任务，检查启动方式和两机配置")
@@ -119,9 +133,6 @@ def check_pair(site, timeout=45., negotiate=False):
                                 raise RuntimeError("Wrong aircraft in peer check")
                             check_delivery(site.routes, {"uav1": site.routes["uav1"].outbound[-1][:2],
                                                         "uav2": packet.delivery_xy_m}, site.cfg["min_separation_m"])
-                        age = received-packet.header.stamp.to_sec()
-                        if not -.05 <= age <= .20 or (previous and packet.header.stamp <= previous):
-                            raise RuntimeError("Stale or nonmonotonic peer clock. Verify time sync and LAN delay")
                         ages.append(age)
                         previous, last = packet.header.stamp, wall
                         count += 1
@@ -131,12 +142,12 @@ def check_pair(site, timeout=45., negotiate=False):
                                 done = last+.5
                 except Empty:
                     pass
-                if done is not None and time.monotonic() >= done:
-                    print("[check] 双向通信通过，收取 %d 帧，时间戳差 %.1f .. %.1f ms" %
-                          (count, min(ages)*1000, max(ages)*1000))
-                    return token
                 if last is not None and time.monotonic()-last > site.cfg["heartbeat_timeout_s"]:
                     raise RuntimeError("Lost peer during field check")
+                if done is not None and time.monotonic() >= done and time.monotonic()-last <= .20:
+                    print("[check] 双向通信通过，收取 %d 帧，时间戳差 %.1f .. %.1f ms，跳过 %d 帧" %
+                          (count, min(ages)*1000, max(ages)*1000, dropped))
+                    return token
                 if not negotiate or token:
                     msg.header.stamp = rospy.Time.now()
                     pub.publish(msg)

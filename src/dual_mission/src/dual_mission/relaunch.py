@@ -1,12 +1,11 @@
 """One authorized post-delivery relaunch on the local physical MAVROS graph."""
 import time
 
-from mavros_msgs.msg import ExtendedState
 from mavros_msgs.srv import CommandBool, SetMode
 import rospy
 
 from precision_mission.link import StopMission, now
-from .aircraft import PREARM_CHECK, call_once
+from .aircraft import PREARM_CHECK, TAKEOFF_STATES, call_once
 from .plan import distance
 
 
@@ -101,12 +100,9 @@ class ReturnLaunch:
                 or io.state not in ("WAIT_OFFBOARD", "HOVER")):
             raise StopMission("Lost return authority or controller during arm")
         pose, _ = io.telemetry()
-        ext = io.get("extended", 1.3)
-        if (ext is None or not -.08 <= now()-ext.header.stamp.to_sec() <= 1.3
-                or ext.landed_state not in (ExtendedState.LANDED_STATE_ON_GROUND,
-                                            ExtendedState.LANDED_STATE_TAKEOFF,
-                                            ExtendedState.LANDED_STATE_IN_AIR)):
-            raise StopMission("Invalid landing state during return takeoff")
+        landed, detail = io.landing_report()
+        if landed not in TAKEOFF_STATES:
+            raise StopMission("Invalid landing state during return takeoff: " + detail)
         if distance(pose.xyz, io.route.inbound[0]) > .18:
             raise StopMission("Lateral drift before first return goal")
         if self.seen_armed and not fcu.armed:

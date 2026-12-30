@@ -26,27 +26,65 @@ def now():
     return rospy.Time.now().to_sec()
 
 
-def rpc(name, timeout=1.5, allowed=None):
-    """Bound both lookup and response. Never retry a request of unknown outcome."""
+def rpc(name, timeout=1.5, allowed=None, *, maintain=None, pending=None, on_dispatch=None):
+    """Bound lookup and dispatch together. Only lookup may run alongside control updates."""
     service = "/uav_ctrl/" + name
     end = time.monotonic() + timeout
-    result = []
-    done = threading.Event()
+    cancelled = threading.Event()
 
-    def request():
+    def check_time():
+        if cancelled.is_set() or rospy.is_shutdown() or time.monotonic() >= end:
+            raise StopMission("%s timed out or interrupted, check controller" % service)
+
+    def run(action, tick):
+        done = threading.Event()
+        result, errors = [], []
+
+        def worker():
+            try:
+                check_time()
+                result.append(action())
+            except Exception as exc:
+                errors.append(exc)
+            finally:
+                done.set()
+
+        threading.Thread(target=worker, daemon=True).start()
         try:
-            rospy.wait_for_service(service, timeout=timeout)
-            if (time.monotonic() < end and not rospy.is_shutdown()
-                    and (allowed is None or allowed())):
-                result.append(rospy.ServiceProxy(service, Trigger)())
-        except (rospy.ROSException, rospy.ServiceException, OSError, StopMission, ValueError) as exc:
-            rospy.logerr("%s failed: %s", service, exc)
-        finally:
-            done.set()
+            while not done.wait(.025):
+                check_time()
+                if tick:
+                    tick()
+            check_time()
+        except BaseException:
+            cancelled.set()
+            raise
+        if errors:
+            raise StopMission("%s: %s" % (service, errors[0])) from errors[0]
+        return result[0]
 
-    threading.Thread(target=request, daemon=True).start()
-    if not done.wait(max(0., end - time.monotonic())) or not result or not result[0].success:
-        raise StopMission("%s rejected or unconfirmed, check controller" % service)
+    # A delayed lookup can never dispatch by itself, even after the caller aborts.
+    run(lambda: rospy.wait_for_service(service, timeout=timeout), maintain)
+    proxy = rospy.ServiceProxy(service, Trigger)
+    if maintain:
+        while True:
+            check_time()
+            if maintain():
+                break
+            time.sleep(.025)
+
+    def send():
+        if allowed is not None and not allowed():
+            raise StopMission("Authorization withdrawn before " + service)
+        check_time()
+        if on_dispatch:
+            on_dispatch()
+        return proxy()
+
+    # Never send another reference or retry a request of uncertain outcome.
+    reply = run(send, pending)
+    if not reply.success:
+        raise StopMission("%s rejected: %s" % (service, reply.message))
 
 
 class Link:
@@ -183,11 +221,12 @@ class Link:
             raise StopMission("Stale pose or velocity")
         return p, v[1]
 
-    def connected(self):
+    def connected(self, *, require_camera=True):
         pubs = [self.pose_pub, self.references, self.heartbeat, self.enable]
         if self.servo:
             pubs.append(self.servo_pub)
-        return (self.get("camera") is True and all(p.get_num_connections() for p in pubs)
+        return ((not require_camera or self.get("camera") is True)
+                and all(p.get_num_connections() for p in pubs)
                 and all(s.get_num_connections() for s in self.inputs))
 
     def fcu_state(self):

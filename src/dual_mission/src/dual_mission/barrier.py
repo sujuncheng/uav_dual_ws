@@ -29,9 +29,9 @@ class Barrier:
         if name not in NAMES or report.run_id != self.run_id or report.vehicle != name:
             return False
         if report.step < self.step:
-            # While a common arm time is still pending the pilots can still be
-            # in SYNC. A veto from that phase must not be ignored as old data.
-            if (self.stage.startswith("ARM_") and report.step == self.step-1
+            # A pilot may veto a transition before consuming the new order.
+            # Propagate that fresh error immediately, but never reuse old readiness.
+            if (report.step == self.step-1
                     and report.stage == self.steps[report.step] and report.error
                     and -.05 <= now-report.header.stamp.to_sec() <= self.cfg["heartbeat_timeout_s"]):
                 raise Abort("%s %s: %s" % (name, report.stage, report.error))

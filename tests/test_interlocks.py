@@ -54,16 +54,15 @@ class TestGround(unittest.TestCase):
         self.assertEqual(status.sensors_health, battery | prearm)
 
     def test_require_post_disarm_samples_in_ros_time(self):
-        fcu = State()
-        fcu.header.stamp = Time.from_sec(46.5)
+        locked_at = 46.5
         ext = ExtendedState(landed_state=1)
         point = SimpleNamespace(stamp=46.51)
         ext.header.stamp = Time.from_sec(46.49)
-        self.assertFalse(samples_after_lock(point, ext, fcu))
+        self.assertFalse(samples_after_lock(point, ext, locked_at))
         ext.header.stamp = Time.from_sec(46.5)
-        self.assertTrue(samples_after_lock(point, ext, fcu))
+        self.assertTrue(samples_after_lock(point, ext, locked_at))
         point.stamp = 46.499
-        self.assertFalse(samples_after_lock(point, ext, fcu))
+        self.assertFalse(samples_after_lock(point, ext, locked_at))
 
     def test_rearm_or_loss_of_ground_is_latched(self):
         for key, msg in (("fcu", State(connected=True, armed=True)),

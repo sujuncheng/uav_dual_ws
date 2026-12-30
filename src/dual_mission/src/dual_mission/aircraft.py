@@ -21,11 +21,12 @@ from .sitl import remaps
 # MAVLink SYS_STATUS. PX4 reports PREARM_CHECK in sensors_health only.
 BATTERY = 1 << 25
 PREARM_CHECK = 1 << 28
+TAKEOFF_STATES = (ExtendedState.LANDED_STATE_ON_GROUND,
+                  ExtendedState.LANDED_STATE_TAKEOFF, ExtendedState.LANDED_STATE_IN_AIR)
 
 
-def samples_after_lock(pose, extended, fcu):
-    """Pose uses seconds, MAVROS messages use ROS Time."""
-    locked_at = fcu.header.stamp.to_sec()
+def samples_after_lock(pose, extended, locked_at):
+    """The first disarmed heartbeat is a fixed lower bound, in ROS seconds."""
     return min(pose.stamp, extended.header.stamp.to_sec()) >= locked_at
 
 
@@ -150,20 +151,41 @@ class GroundLink(Link):
                 raise StopMission("Missing airborne confirmation during pad approach")
         return super().flight_guard()
 
-    def ground_error(self):
-        """Return the reason for rejecting this sample, or None for confirmed ground."""
+    def landing_report(self):
+        """Read one extended-state sample and validate both receipt and FCU time."""
         msg = self.get("extended", 1.3)
         if msg is None:
-            return "extended_state missing or no update within 1.30s"
+            return None, "extended_state missing or no update within 1.30s"
         age = now()-msg.header.stamp.to_sec()
         if not -.08 <= age <= 1.3:
-            return f"extended_state stamp age={age:.3f}s outside [-0.08,1.30]s"
-        if msg.landed_state != ExtendedState.LANDED_STATE_ON_GROUND:
-            return f"landed_state={msg.landed_state} expected ON_GROUND(1) age={age:.3f}s"
-        return None
+            return None, f"extended_state stamp age={age:.3f}s outside [-0.08,1.30]s"
+        return msg.landed_state, f"landed_state={msg.landed_state} age={age:.3f}s"
 
     def on_ground(self):
-        return self.ground_error() is None
+        state, _ = self.landing_report()
+        return state == ExtendedState.LANDED_STATE_ON_GROUND
+
+    def rest_error(self, pose, speed, target, *, departure_xy=None, home_xy=None):
+        """Check geometry independently of the disarm and controller interlocks."""
+        if abs(pose.xyz[2]) > .30 or speed > .15:
+            return "Unexpected motion or height on ground: z=%.4fm speed=%.4fm/s" % (pose.xyz[2], speed)
+        if departure_xy is not None:
+            dxy = distance(pose.xyz, departure_xy)
+            if dxy > .18:
+                return "Return airframe outside departure radius: dxy=%.4fm" % dxy
+        if target:
+            outlet = pose.xyz + pose.rotation @ self.servo["position_flu_m"]
+            dxy = distance(outlet, self.route.target)
+            if dxy > self.cfg["ground_xy_m"]:
+                return "Outlet outside ground delivery radius: dxy=%.4fm limit=%.4fm" % (
+                    dxy, self.cfg["ground_xy_m"])
+        elif home_xy is not None:
+            dxy = distance(pose.xyz, home_xy)
+            if dxy > .15:
+                return "Home touchdown outside pad: dxy=%.4fm" % dxy
+        elif distance(pose.xyz, (0, 0)) > .18:
+            return "Unexpected takeoff origin"
+        return None
 
     def ground_check(self, target, controller=None, *, departure_xy=None):
         """Gate actuator writes on independent ground, disarm, location and session evidence."""
@@ -176,19 +198,9 @@ class GroundLink(Link):
             raise StopMission("Not confirmed landed and disarmed")
         if controller and self.state != controller:
             raise StopMission("Expected %s at rest, got %s" % (controller, self.state))
-        if abs(pose.xyz[2]) > .30 or speed > .15:
-            raise StopMission("Unexpected motion or height on ground: z=%.4fm speed=%.4fm/s" %
-                              (pose.xyz[2], speed))
-        if departure_xy is not None:
-            dxy = distance(pose.xyz, departure_xy)
-            if dxy > .18:
-                raise StopMission("Return airframe outside departure radius: dxy=%.4fm" % dxy)
-        if target:
-            outlet = pose.xyz + pose.rotation @ self.servo["position_flu_m"]
-            if distance(outlet, self.route.target) > self.cfg["ground_xy_m"]:
-                raise StopMission("Outlet outside ground delivery radius")
-        elif distance(pose.xyz, (0, 0)) > .18:
-            raise StopMission("Unexpected takeoff origin")
+        problem = self.rest_error(pose, speed, target, departure_xy=departure_xy)
+        if problem:
+            raise StopMission(problem)
         return True
 
 

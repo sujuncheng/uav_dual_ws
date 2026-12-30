@@ -92,6 +92,9 @@ def main():
     if args.expected_profile and (name is None or args.expected_profile != site.fingerprint(name)):
         raise RuntimeError("启动期间配置发生变化，请重新检查两机参数")
     if args.mode == "validate":
+        limits = site.cfg["manual_takeoff"]
+        print("[physical] MANUAL_OUT 生效上限  XY %.2f m  map Z %.2f m  合速度 %.2f m/s" %
+              (limits["max_xy_m"], limits["max_z_m"], limits["max_speed_mps"]))
         if name:
             print("[physical] 仅核对本机底座。对机围栏和投放补偿后的末段间距将在两机联检时核对。")
         print("离线任务配置检查通过。未连接 ROS，未核实设备或授权飞行。")

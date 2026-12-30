@@ -211,7 +211,8 @@ class TestAcquisition(unittest.TestCase):
             self.assertIn(io.state, allowed)
             return positions[index], .01
 
-        def rpc(name, allowed):
+        def rpc(name, allowed, maintain):
+            self.assertTrue(maintain())
             self.assertTrue(allowed())
             io.state = {"hover": "PAUSED", "resume": "HOVER"}[name]
 

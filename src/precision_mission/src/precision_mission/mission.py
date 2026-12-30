@@ -26,16 +26,22 @@ class PrecisionFlight:
         self.approach_deadline = None
         self.requested_land = False
 
-    def go(self, waypoint, phase):
+    def go(self, waypoint, phase, *, previous_ready=None):
         io = self.link
         first = io.goal is None
+        deadline = time.monotonic() + self.route["waypoint_timeout_s"]
         io.check(("HOVER",) if first else ("POSE_CTRL",))
-        if not first and not io.stable():
-            raise StopMission("Previous goal no longer stable")
+        ready_to_leave = previous_ready or io.stable
+        while not first and not ready_to_leave():
+            # A new state tick can withdraw arrived just after the joint release.
+            # Keep the previous goal alive and never replace a lost/cancelled goal.
+            if not io.owns_pose():
+                raise StopMission("Previous goal ownership lost")
+            wait_tick(deadline, "Previous goal did not settle before " + phase)
+            io.check(("POSE_CTRL",))
         io.phase(phase)
         io.send_goal(waypoint)
         sent = time.monotonic()
-        deadline = sent + self.route["waypoint_timeout_s"]
         accepted = False
         while True:
             io.check(("HOVER", "POSE_CTRL") if first and not accepted else ("POSE_CTRL",))
@@ -139,6 +145,8 @@ class PrecisionFlight:
         def can_pause():
             self.check_deadline()
             io.check(("POSE_CTRL",))
+            if not io.owns_pose():
+                raise StopMission("Lost final goal before position handover")
             return io.stable() and io.navigation_fresh()
 
         def can_resume():
@@ -147,10 +155,10 @@ class PrecisionFlight:
             return io.confirmed_since("PAUSED", False, pause_at) and io.navigation_fresh()
 
         # Request a new pause on our own goal. Never resume a pre-existing pause.
-        if not can_pause():
-            raise StopMission("Cannot transfer an unstable position goal")
+        while not can_pause():
+            wait_tick(self.approach_deadline, "Cannot transfer an unstable position goal")
         pause_at = time.monotonic()
-        rpc("hover", allowed=can_pause)
+        rpc("hover", allowed=can_pause, maintain=can_pause)
         io.goal = None
         end = time.monotonic() + 1.
         while not can_resume():
@@ -158,7 +166,7 @@ class PrecisionFlight:
                 raise StopMission("Unexpected state during mode switch")
             wait_tick(end, "Missing PAUSED response")
         resume_at = time.monotonic()
-        rpc("resume", allowed=can_resume)
+        rpc("resume", allowed=can_resume, maintain=can_resume)
         end = time.monotonic() + 1.
         while not io.confirmed_since("HOVER", True, resume_at):
             io.flight_guard()
@@ -166,18 +174,21 @@ class PrecisionFlight:
                 raise StopMission("Control lost during mode switch")
             wait_tick(end, "Missing HOVER response")
 
-    def track(self, guide):
+    def tracking_step(self, guide):
+        self.check_deadline()
         io = self.link
-        while True:
-            self.check_deadline()
-            pose, speed = io.check(("POSE_REF",))
-            command = guide.command(pose, speed, fresh=io.navigation_fresh())
-            io.phase(command.phase)
-            io.send_reference(command.reference, pose)
-            rospy.loginfo_throttle(1., "Fixed pad XY error %.3f m, height %.3f m, yaw error %.1f deg",
-                                   command.error_m, command.height_m, command.yaw_error_deg)
-            if command.phase == "HANDOFF":
-                return
+        pose, speed = io.check(("POSE_REF",))
+        if not io.ref_owned:
+            raise StopMission("Lost POSE_REF during pad tracking")
+        command = guide.command(pose, speed, fresh=io.navigation_fresh())
+        io.phase(command.phase)
+        io.send_reference(command.reference, pose)
+        rospy.loginfo_throttle(1., "Fixed pad XY error %.3f m, height %.3f m, yaw error %.1f deg",
+                               command.error_m, command.height_m, command.yaw_error_deg)
+        return command.phase == "HANDOFF"
+
+    def track(self, guide):
+        while not self.tracking_step(guide):
             wait_tick(self.approach_deadline, "Fixed pad approach timeout")
 
     def abort(self):

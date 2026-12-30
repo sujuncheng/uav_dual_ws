@@ -15,10 +15,11 @@ from rospy import Time
 
 from bench_profile import make_profile, read, save
 from dual_mission.barrier import Abort, Barrier
-from dual_mission.manual import PhysicalAircraft
+from dual_mission.config_paths import MANUAL_TAKEOFF
+from dual_mission.manual import PhysicalAircraft, report_abort
 from dual_mission.msg import Progress
 from dual_mission.network import EXPORTS, local_master
-from dual_mission.plan import NAMES, check_delivery, stages
+from dual_mission.plan import NAMES, Route, check_delivery, stages
 from dual_mission.preflight import check_idle
 from dual_mission.site import create_site, load_site
 
@@ -175,6 +176,27 @@ class TestSite(unittest.TestCase):
         self.assertEqual(landing["max_sample_gap_s"], .35)
         self.assertFalse({"kp_xy", "ki_xy", "damping_xy", "loss_timeout_s"} & set(landing))
 
+    def test_physical_takeoff_limits_and_legacy_profiles(self):
+        file = self.folder/"mission.yaml"
+        mission = read(file)
+        self.assertEqual(mission.pop("manual_takeoff"), MANUAL_TAKEOFF)
+        save(file, mission)
+        site = load_site(self.folder, "uav1")
+        self.assertEqual(site.cfg["manual_takeoff"], MANUAL_TAKEOFF)
+        mission["manual_takeoff"] = dict(max_speed_mps=.4)
+        save(file, mission)
+        local = load_site(self.folder, "uav1")
+        self.assertEqual(local.cfg["manual_takeoff"], dict(MANUAL_TAKEOFF, max_speed_mps=.4))
+        self.assertNotEqual(local.digest, site.digest)
+        self.assertEqual(local.digest, load_site(self.folder, "uav2").digest)
+        for bad in (False, [], dict(max_height_m=.25), dict(max_xy_m=0), dict(max_xy_m=.41),
+                    dict(max_speed_mps=float("inf")), dict(max_speed_mps=True), dict(max_z_m=.70)):
+            with self.subTest(bad=bad):
+                mission["manual_takeoff"] = bad
+                save(file, mission)
+                with self.assertRaisesRegex(ValueError, "manual_takeoff"):
+                    load_site(self.folder, "uav1")
+
     def test_invalid_sampling_parameters_refused(self):
         for key, value in (("min_frames", 2), ("max_pose_skew_s", .4), ("max_scatter_m", .7),
                            ("sample_window_s", 14), ("min_sample_span_s", 3.1), ("stable_s", -.1),
@@ -254,6 +276,24 @@ class TestSite(unittest.TestCase):
         self.assertEqual(b.stage, "OFFBOARD_BACK")
 
 
+class TestAbortEvidence(unittest.TestCase):
+    @patch("dual_mission.manual.rospy.logwarn")
+    @patch("dual_mission.manual.rospy.logerr")
+    @patch("dual_mission.manual.rospy.is_shutdown")
+    def test_keep_original_cause_after_ros_or_pause_failure(self, shutdown, _error, _warn):
+        for closing in (True, False):
+            shutdown.return_value = closing
+            sync, pilot = Mock(), Mock()
+            sync.name, sync.stage = "uav1", "MANUAL_OUT"
+            sync.publish.side_effect = RuntimeError("ROS unavailable")
+            pilot.abort.side_effect = StopMission("Pause not confirmed")
+            with self.subTest(closing=closing), TemporaryDirectory() as temp:
+                report_abort(sync, Path(temp), pilot, "first error")
+                self.assertEqual((Path(temp)/"abort.txt").read_text(), "uav1 MANUAL_OUT first error\n")
+                self.assertEqual(pilot.abort.call_count, int(not closing))
+                self.assertEqual(sync.publish.called, not closing)
+
+
 class TestManualHandover(unittest.TestCase):
     def setUp(self):
         self.io = io = PhysicalAircraft.__new__(PhysicalAircraft)
@@ -272,35 +312,128 @@ class TestManualHandover(unittest.TestCase):
         io.save("extended", self.ext)
         io.telemetry = Mock(return_value=(SimpleNamespace(xyz=[0., 0., .015]), .01))
         io.fcu_state = Mock(return_value=State(connected=True, armed=False, mode="OFFBOARD"))
-        io.seen_arm = False
+        io.cfg = dict(manual_takeoff=MANUAL_TAKEOFF.copy())
+        io.sync = Mock(name="sync")
+        io.sync.name = "uav1"
+        for level in ("loginfo", "logwarn"):
+            logger = patch("dual_mission.manual.rospy." + level)
+            logger.start()
+            self.addCleanup(logger.stop)
+        io.begin_manual()
         io.save("state", "WAIT_OFFBOARD")
         io.save("ready", False)
 
-    def test_only_grounded_armed_offboard_hover_allows_release(self):
+    def ready(self):
+        io = self.io
+        io.fcu_state.return_value.armed = True
+        io.save("state", "HOVER")
+        io.save("ready", True)
+        return io.manual_ready()
+
+    def test_field_air_report_after_joint_ready_keeps_manual_authorization(self):
         io = self.io
         self.assertFalse(io.manual_ready())
         io.fcu_state.return_value.armed = True
         self.assertFalse(io.manual_ready())
-        io.save("state", "HOVER")
-        io.save("ready", True)
-        self.assertTrue(io.manual_ready())
+        self.assertTrue(self.ready())
+        # uav1 reported IN_AIR 51 ms after uav2 READY, before OUT_1.
+        io.telemetry.return_value = SimpleNamespace(xyz=[-.0110, -.0275, -.0060]), .0089
+        self.ext.header.stamp = Time.from_sec(9.998)
         self.ext.landed_state = ExtendedState.LANDED_STATE_IN_AIR
-        with self.assertRaisesRegex(StopMission, "landed_state=2"):
-            io.manual_ready()
+        self.assertTrue(io.manual_ready())
+        self.assertFalse(io.on_ground())  # still airborne for every ground-only operation
         io.fcu_state.return_value.armed = False
         with self.assertRaisesRegex(StopMission, "withdrawn"):
             io.manual_ready()
 
-    def test_manual_out_ground_diagnostics(self):
+    def test_reported_manual_out_timeline_advances_only_after_both_ready(self):
+        routes = {n: Route((0., y), (2., y, 1.3, 0.), [(0., 0., 1.3, 0.)],
+                           {"environment": "physical"}) for n, y in zip(NAMES, (1.2, -1.2))}
+        cfg = dict(startup_timeout_s=180., min_separation_m=1., heartbeat_timeout_s=1.5)
+        gate = Barrier(cfg, routes, "run", 1798633455., 100.)
+        gate.step = gate.steps.index("MANUAL_OUT")
+        self.assertTrue(self.ready())
+        for offset in (.517, 1.327, 1.378, 1.43, 1.50):
+            t = 1798633455.+offset
+            if offset >= 1.378:
+                self.ext.landed_state = ExtendedState.LANDED_STATE_IN_AIR
+                self.ext.header.stamp = Time.from_sec(9.998)
+                self.io.telemetry.return_value = SimpleNamespace(xyz=[-.011, -.0275, -.006]), .0089
+            for name, ready in zip(NAMES, (self.io.manual_ready(), offset >= 1.327)):
+                m = Progress(vehicle=name, run_id="run", step=gate.step, stage="MANUAL_OUT",
+                             ready=ready, pose_valid=True)
+                m.header.stamp = Time.from_sec(t)
+                if name == "uav1":
+                    m.local_position.x, m.local_position.y, m.local_position.z = self.io.telemetry.return_value[0].xyz
+                self.assertTrue(gate.accept(name, m, t, 100.+offset))
+            gate.update(t, 100.+offset)
+            self.assertEqual(gate.stage, "MANUAL_OUT" if offset < 1.5 else "OUT_1")
+
+    def test_one_invalid_camera_frame_only_waits_before_manual_arm(self):
         io = self.io
+        io.connected.side_effect = lambda require_camera=True: not require_camera
+        self.assertFalse(io.manual_ready())
+        io.camera_wait_since -= 1.31
+        with self.assertRaisesRegex(StopMission, "Camera readiness"):
+            io.manual_ready()
+        io.connected.side_effect = None
+        self.assertFalse(io.manual_ready())
+        self.assertIsNone(io.camera_wait_since)
+        io.connected.return_value = False
+        with self.assertRaisesRegex(StopMission, "Peripheral"):
+            io.manual_ready()
+        io.connected.side_effect = lambda require_camera=True: not require_camera
+        with self.assertRaisesRegex(StopMission, "Peripheral"):
+            self.ready()
+
+    def test_takeoff_can_precede_hover_but_cannot_release_with_old_ready(self):
+        io = self.io
+        io.telemetry.return_value = SimpleNamespace(xyz=[.19, .0, .32]), .22
         io.fcu_state.return_value.armed = True
+        self.ext.landed_state = ExtendedState.LANDED_STATE_TAKEOFF
+        self.assertFalse(io.manual_ready())
+        io.save("state", "HOVER")
+        io.data["ready"] = (io.manual_since - .01, True)
+        self.assertFalse(io.manual_ready())
+        io.save("ready", True)
+        self.assertTrue(io.manual_ready())
+        self.ext.landed_state = ExtendedState.LANDED_STATE_IN_AIR
+        self.assertTrue(io.manual_ready())
+        io.fcu_state.return_value.mode = "POSCTL"
+        with self.assertRaisesRegex(StopMission, "OFFBOARD authority withdrawn"):
+            io.manual_ready()
+
+    def test_air_report_before_heartbeat_waits_without_issuing_a_goal(self):
+        io = self.io
+        self.ext.landed_state = ExtendedState.LANDED_STATE_IN_AIR
         io.save("state", "HOVER")
         io.save("ready", True)
-        pose = SimpleNamespace(xyz=[0., 0., .30])
-        io.telemetry.return_value = pose, .15
+        self.assertFalse(io.manual_ready())
+        start = io.pending_air_since
+        io.fcu_state.return_value.mode = "POSCTL"
+        io.fcu_state.return_value.armed = True
+        self.assertFalse(io.manual_ready())
+        self.assertEqual(io.pending_air_since, start)
+        io.fcu_state.return_value.mode = "OFFBOARD"
         self.assertTrue(io.manual_ready())
-        for x, z, speed, reason in ((0., -.301, .1, "|z|>0.30m"), (0., 0., .151, "speed>0.15m/s"),
-                                    (.181, 0., .1, "dxy>0.18m"), (.25, .4, .2, "|z|>0.30m, speed>0.15m/s, dxy>0.18m")):
+        self.assertIsNone(io.pending_air_since)
+
+    def test_persistent_air_without_authority_fails_closed(self):
+        self.ext.landed_state = ExtendedState.LANDED_STATE_TAKEOFF
+        self.assertFalse(self.io.manual_ready())
+        self.io.pending_air_since -= 1.31
+        self.ext.landed_state = ExtendedState.LANDED_STATE_IN_AIR
+        with self.assertRaisesRegex(StopMission, "airborne without armed OFFBOARD"):
+            self.io.manual_ready()
+
+    def test_manual_takeoff_bounds_and_diagnostics(self):
+        io = self.io
+        pose = SimpleNamespace(xyz=[.25, 0., .50])
+        io.telemetry.return_value = pose, .50
+        self.assertTrue(self.ready())
+        for x, z, speed, reason in ((0., -.301, .1, "z outside"), (0., .501, .1, "z outside"),
+                                    (0., 0., .501, "speed>0.50m/s"), (.251, 0., .1, "dxy>0.25m"),
+                                    (.28, .6, .55, "speed>0.50m/s, dxy>0.25m")):
             with self.subTest(reason=reason):
                 pose.xyz = [x, 0., z]
                 io.telemetry.return_value = pose, speed
@@ -309,8 +442,20 @@ class TestManualHandover(unittest.TestCase):
                 self.assertIn(reason, str(error.exception))
                 self.assertIn("ref_xy=(0.0000,0.0000)", str(error.exception))
                 self.assertIn(f"speed={speed:.4f}m/s", str(error.exception))
+        io.cfg["manual_takeoff"]["max_speed_mps"] = .2
         pose.xyz = [0., 0., 0.]
-        io.telemetry.return_value = pose, 0.
+        io.telemetry.return_value = pose, .22
+        with self.assertRaisesRegex(StopMission, "speed>0.20m/s"):
+            io.manual_ready()
+
+    def test_no_handover_on_unknown_landing_stale_or_missing_state(self):
+        io = self.io
+        self.assertTrue(self.ready())
+        for value in (0, 4, 99):
+            self.ext.landed_state = value
+            with self.subTest(state=value), self.assertRaisesRegex(StopMission, "landed_state=%d" % value):
+                io.manual_ready()
+        self.ext.landed_state = ExtendedState.LANDED_STATE_IN_AIR
         self.ext.header.stamp = Time.from_sec(8.6)
         with self.assertRaisesRegex(StopMission, "extended_state stamp age=1.400s"):
             io.manual_ready()

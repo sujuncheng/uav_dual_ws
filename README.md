@@ -146,7 +146,7 @@ bash start_sim.sh --mission docs/results/variant.yaml --gui --view both
 | `/<机名>/camera/rgb/image_raw`、`camera_info` | Gazebo 提供的 RGB 图和内参，默认 848×480、10 Hz |
 | `/<机名>/precision/phase`、`debug_image`、`target`、`pad_map` | 当前阶段、识别叠加图、粗调和精定位期间的图像偏差与有效角点、每机本轮唯一锁定的局部板心 |
 
-- 到点需匹配本次受理与到达时间戳、持续稳定，且位置误差不超过 9 cm、速度不超过 0.10 m/s。任一架先到时仍保持目标心跳。两机都达标后才累计共同停留时间。
+- 到点需匹配本次受理与到达时间戳、持续稳定，且位置误差不超过 9 cm、速度不超过 0.10 m/s。任一架先到时仍保持目标心跳。两机都达标后才累计共同停留时间。实机中间航点已到位且底座持续确认稳定时，允许误差短时浮动至 12 cm 和 0.12 m/s。超出后须重新满足首次到位标准。每段首末点始终使用原精度。
 - 目标点通过各自的 `uav_ctrl/land` 交给飞控。等待控制器 `LANDED`、飞控 `armed=false`、地面状态、锁桨之后的新定位样本、低速和投放口对位同时成立。全程没有强制上锁操作。
 - 底座控制器的 `LANDED` 是终态。确认闭合后只重建两台本机控制器，保持 PX4、MAVROS 和定位运行，保留原始坐标系。两个 pilot 确认 OFFBOARD 就绪后，协调节点提出一个共同的 ROS 解锁时刻。两机都回报这个时刻且落地状态仍有效，协调节点才发出解锁许可。收到两机实际解锁和控制器就绪反馈后才发出返航首点。
 - 运行时使用专用回环网络、进程空间和临时目录。普通终端直接连 11321 无法进入本轮 ROS 图，请使用同轮 `--view` 参数。任务异常会写明中止阶段，退出时只清理本轮仿真。
@@ -198,7 +198,7 @@ bash start_vision.sh --view
 | 无桨联检，接入设备，不进入任务 | `bash start_physical.sh --prepare` |
 | 完成实机验收并在两机授权后的正式入口 | `bash start_physical.sh` |
 
-默认场地为 `config/local/physical`，其他场地可在命令末尾传入目录。升级时两机须同时更新，本版会拒绝与旧版降落流程配对。启动后会初始化闭合舵机。飞手只在 `MANUAL_OUT` 确认首次起飞。之后的 `RESTART → OFFBOARD_BACK → SYNC_BACK → ARM_BACK` 由程序完成，不再等待第二次操作。开发机使用 `bash tests/run_physical_mock.sh --auto` 可在隔离网络中验证全流程。
+默认场地为 `config/local/physical`，其他场地可在命令末尾传入目录。升级时两机须同时更新，旧协议不能混用。旧版场地文件缺少 `manual_takeoff` 时自动采用[首次起飞交接默认值](docs/deployment.md#首次起飞的交接范围)，`--validate` 可核对实际生效上限。启动后会初始化闭合舵机。飞手只在 `MANUAL_OUT` 确认首次起飞。允许飞控报告正常起飞过渡，两机都到达垂直首点并确认离地后才开始水平飞行。之后的 `RESTART → OFFBOARD_BACK → SYNC_BACK → ARM_BACK` 由程序完成，不再等待第二次操作。开发机使用 `bash tests/run_physical_mock.sh --auto` 可在隔离网络中验证全流程。
 
 ## 仿真首次搭建
 

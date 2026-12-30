@@ -112,6 +112,63 @@ class TestManagedDeployment(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "uav1.base_vehicle"):
             make_lio_profile(site, "uav1", self.root, self.root/"out")
 
+    def test_late_servo_command_registration_and_timeout_detail(self):
+        app = Deployment.__new__(Deployment)
+        app.master, app.processes = Mock(), {}
+        ack, cmd = "/uav_servo/ack", "/uav_servo/command"
+        registered = [[(ack, ["/uav_servo_serial"])], [(cmd, ["/uav_servo_serial"])], []]
+        partial = [registered[0], [], []]
+        app.master.getSystemState.side_effect = [partial, registered, partial]
+        with patch("dual_mission.deployment.time.sleep"), redirect_stdout(io.StringIO()):
+            app.wait_interfaces("servo", 1., (ack,), (cmd,))
+            self.assertEqual(app.master.getSystemState.call_count, 2)
+            with self.assertRaisesRegex(RuntimeError, "servo.*"+cmd):
+                app.wait_interfaces("servo", 0., (ack,), (cmd,))
+
+    @patch("dual_mission.deployment.master_port", return_value=True)
+    def test_master_startup_retries_only_transient_connection_errors(self, _port):
+        app = Deployment.__new__(Deployment)
+        app.site, app.name = load_site(self.folder), "uav1"
+        with patch("dual_mission.deployment.local_master",
+                   side_effect=[ConnectionRefusedError(), RuntimeError("wrong graph"), Mock()]):
+            self.assertFalse(app.master_ready())
+            with self.assertRaisesRegex(RuntimeError, "wrong graph"):
+                app.master_ready()
+            self.assertTrue(app.master_ready())
+
+    def test_deploy_keeps_first_error_when_ground_cleanup_fails(self):
+        with patch("dual_mission.deployment.Deployment") as supervisor, \
+                patch("dual_mission.deployment.signal.signal"), patch("sys.stderr", io.StringIO()) as err, \
+                patch("dual_mission.deployment.Path", return_value=self.root):
+            app = supervisor.return_value
+            app.flight.side_effect = RuntimeError("first error")
+            app.shutdown.side_effect = RuntimeError("still armed")
+            with self.assertRaisesRegex(RuntimeError, "first error"):
+                deploy(Mock(), "uav1")
+            self.assertIn("still armed", err.getvalue())
+            app.flight.side_effect = None
+            with self.assertRaisesRegex(RuntimeError, "still armed"):
+                deploy(Mock(), "uav1")
+
+    def test_deploy_reads_only_the_current_abort_evidence(self):
+        app = Deployment.__new__(Deployment)
+        app.site, app.name, app.log = Mock(), "uav1", self.root/"deploy_uav1_x"
+        app.site.authorize.return_value = "current_session"
+        for session in ("old_session", "current_session"):
+            run = self.root/"physical_uav1"/session
+            run.mkdir(parents=True)
+            (run/"abort.txt").write_text(session+" local")
+        self.assertEqual(app.flight_error("current", [1, None]), "current_session local")
+        leader = self.root/"physical_leader"/"current_session"
+        leader.mkdir(parents=True)
+        events = leader/"events.jsonl"
+        events.write_text('{"event":"ABORT","reason":"peer lost"}\n')
+        self.assertEqual(app.flight_error("current", [1, 1]), "peer lost")
+        events.write_text('{"event":')
+        self.assertEqual(app.flight_error("current", [1, 1]), "current_session local")
+        app.site.authorize.return_value = "different"
+        self.assertIn("different", app.flight_error("different", [1, None]))
+
     def test_failed_ground_evidence_keeps_controller_mavros_and_master(self):
         app = Deployment.__new__(Deployment)
         app.processes = {k: Mock() for k in ("pilot", "controller", "lio", "roscore", "peripherals")}

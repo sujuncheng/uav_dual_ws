@@ -9,6 +9,7 @@ from precision_vision.model import load_yaml, number
 from uav_client import validate_mission
 
 from .bootstrap import NAMES
+from .config_paths import MANUAL_TAKEOFF
 
 
 @dataclass(frozen=True)
@@ -127,9 +128,20 @@ def check_separation(routes, radius, minimum, *, defer_delivery=False):
 
 def mission_settings(mission_file, *, physical=False):
     cfg = load_yaml(mission_file)
+    if physical:
+        limits = cfg.setdefault("manual_takeoff", {})
+        if not isinstance(limits, dict):
+            raise ValueError("manual_takeoff must be a YAML mapping")
+        for key, value in MANUAL_TAKEOFF.items():
+            limits.setdefault(key, value)
+        fields(limits, " ".join(MANUAL_TAKEOFF), "manual_takeoff")
+        number(limits["max_xy_m"], "manual_takeoff.max_xy_m", .05, .40)
+        # Even the lowest permitted first waypoint is above this envelope.
+        number(limits["max_z_m"], "manual_takeoff.max_z_m", .10, .60)
+        number(limits["max_speed_mps"], "manual_takeoff.max_speed_mps", .05, .60)
     fields(cfg, "uav1 uav2 hold_s post_disarm_delay_s relaunch_delay_s open_s ground_xy_m "
            "min_separation_m startup_timeout_s waypoint_timeout_s landing_timeout_s "
-           "heartbeat_timeout_s" + (" physical_verified" if physical else ""), "mission")
+           "heartbeat_timeout_s" + (" physical_verified manual_takeoff" if physical else ""), "mission")
     if physical and type(cfg["physical_verified"]) is not bool:
         raise ValueError("mission.yaml physical_verified must be a YAML boolean")
     for key in ("startup_timeout_s", "waypoint_timeout_s", "landing_timeout_s"):
