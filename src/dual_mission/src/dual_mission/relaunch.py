@@ -34,7 +34,9 @@ class ReturnLaunch:
         io.ctrl.check()
         if not io.connected():
             raise StopMission("Lost device or controller before automatic return")
-        io.ground_check(True, "WAIT_OFFBOARD", departure_xy=io.route.inbound[0])
+        if io.delivery_fix is None:
+            raise StopMission("Missing visual return departure")
+        io.ground_check(True, "WAIT_OFFBOARD", departure_xy=io.delivery_fix.departure)
 
     def _before_mode(self):
         if self.sync.stage != "OFFBOARD_BACK" or self.mode_requested is not None:
@@ -104,7 +106,7 @@ class ReturnLaunch:
         landed, detail = io.landing_report()
         if landed not in TAKEOFF_STATES:
             raise StopMission("Invalid landing state during return takeoff: " + detail)
-        if distance(pose.xyz, io.route.inbound[0]) > .18:
+        if distance(pose.xyz, io.delivery_fix.departure) > .18:
             raise StopMission("Lateral drift before first return goal")
         if self.seen_armed and not fcu.armed:
             raise StopMission("Return arm withdrawn")

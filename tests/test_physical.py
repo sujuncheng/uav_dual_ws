@@ -122,8 +122,11 @@ class TestSite(unittest.TestCase):
 
     def test_delivery_is_checked_after_compensation_including_split_flight(self):
         # Nominal endpoints are well separated. The measured outlets bring the last legs together.
-        self.change("uav1/lio/servo/servo.yaml", "position_flu_m", [0., 1.6, 0.])
-        self.change("uav2/lio/servo/servo.yaml", "position_flu_m", [0., -1.6, 0.])
+        points = read(self.folder/"mission.yaml")["uav1"]["waypoints"]
+        points[-1] = [2.70, -1.65, 1.3, 0.]
+        self.change("mission.yaml", "uav1.waypoints", points)
+        load_site(self.folder)
+        self.change("uav2/lio/servo/servo.yaml", "position_flu_m", [0., -.45, 0.])
         with self.assertRaisesRegex(ValueError, "delivery leg"):
             load_site(self.folder)
         one, two = (load_site(self.folder, n) for n in NAMES)
@@ -141,6 +144,10 @@ class TestSite(unittest.TestCase):
         with self.assertRaisesRegex(Abort, "delivery leg"):
             gate.update(1., 10.)
         self.assertEqual(gate.stage, "PREPARE")
+        # The same two segments must remain safe when the corrections come from vision.
+        with self.assertRaisesRegex(ValueError, "delivery leg"):
+            check_delivery(one.routes, endpoints, one.cfg["min_separation_m"],
+                           visual_radius=one.landing["max_radius_m"])
 
     def test_calibration_override_and_mount_convention(self):
         cam = self.folder/"uav1/lio/camera"

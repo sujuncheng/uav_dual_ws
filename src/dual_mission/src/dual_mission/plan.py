@@ -4,6 +4,7 @@ import math
 from pathlib import Path
 
 from precision_mission.config import check_view, fields, load_precision, load_vehicle, vector
+from precision_mission.geometry import body_xy
 from precision_mission.guard import check_reference_limits
 from precision_vision.model import load_yaml, number
 from uav_client import validate_mission
@@ -74,13 +75,10 @@ def make_route(name, entry, vehicle, fence):
         raise ValueError(name + " must take off vertically at [0, 0]")
     if any(p[3] is None for p in points+[target]):
         raise ValueError("Each waypoint requires yaw_deg to retrace the same heading")
-    # Only compensate the outlet once. The exact compensated point is also the return takeoff.
-    x, y, z, yaw = target
+    # Approach the nominal outlet position. The camera resolves the actual pad on arrival.
     if "servo" in vehicle:
-        dx, dy = vehicle["servo"]["position_flu_m"][:2]
-        theta = math.radians(yaw)
-        points.append((x - dx*math.cos(theta) + dy*math.sin(theta),
-                       y - dx*math.sin(theta) - dy*math.cos(theta), z, yaw))
+        xy = body_xy(target, target[3], vehicle["servo"]["position_flu_m"])
+        points.append((*xy, *target[2:]))
     else:
         # A peer's real endpoint is received from that aircraft before manual takeoff.
         if fence is not None or vehicle["environment"] != "physical":
@@ -96,15 +94,16 @@ def make_route(name, entry, vehicle, fence):
     return Route(origin, tuple(target), tuple(points), vehicle)
 
 
-def check_delivery(routes, endpoints, minimum):
+def check_delivery(routes, endpoints, minimum, *, visual_radius=None):
     """Check both final legs from the XY coordinates computed by their owning pilots."""
+    limit = math.hypot(2., 2.) if visual_radius is None else visual_radius
     legs = []
     for name in NAMES:
         route, xy = routes[name], endpoints[name]
         if (len(xy) != 2 or not all(math.isfinite(v) for v in xy)
-                or distance(xy, route.target) > math.hypot(2., 2.) + 1e-8):
+                or distance(xy, route.target) > limit + 1e-8):
             raise ValueError("Invalid compensated endpoint from " + name)
-        if "servo" in route.vehicle and distance(xy, route.outbound[-1]) > 1e-8:
+        if visual_radius is None and "servo" in route.vehicle and distance(xy, route.outbound[-1]) > 1e-8:
             raise ValueError("Compensated endpoint differs from local airframe " + name)
         legs.extend((route.field(route.outbound[-2]), route.field(xy)))
     if segment_distance(*legs) < minimum:
@@ -118,6 +117,8 @@ def check_separation(routes, radius, minimum, *, defer_delivery=False):
         raise ValueError("Both pilots need the same number of waypoint barriers")
     if distance(a.origin, b.origin) < minimum + 2*radius:
         raise ValueError("Insufficient separation between visual landing areas")
+    if distance(a.field(a.target), b.field(b.target)) < minimum + 2*radius:
+        raise ValueError("Insufficient separation between target visual landing areas")
     for i in range(1, count-1):
         leg = [r.field(r.outbound[j]) for r in (a, b) for j in (i-1, i)]
         if segment_distance(*leg) < minimum:
@@ -157,13 +158,22 @@ def mission_settings(mission_file, *, physical=False):
 
 
 def check_approach(route, landing, fence):
-    if route.outbound[0][2] <= landing["pad_z_m"] + landing["handoff_height_m"] + 0.08:
-        raise ValueError("Home waypoint too low for vision")
-    if "camera" in route.vehicle:
-        check_view(route.vehicle, landing, route.outbound[0][2] - landing["pad_z_m"])
-    for axis in "xy":
-        if min(-fence[axis+"_min"], fence[axis+"_max"]) < landing["max_radius_m"]:
-            raise ValueError("Visual approach outside controller fence")
+    radius = landing["max_radius_m"]
+    if distance(route.outbound[-1], route.target) > radius:
+        raise ValueError("Compensated delivery waypoint outside target landing area")
+    outlet = route.vehicle["servo"]["position_flu_m"]
+    for label, point, offset in (("Home", route.outbound[0], None), ("Target", route.target, outlet)):
+        height = point[2] - landing["pad_z_m"]
+        if height <= landing["handoff_height_m"] + .08:
+            raise ValueError(label + " waypoint too low for vision")
+        if "camera" in route.vehicle:
+            # The coarse approach starts over the offset waypoint and ends near the board centre.
+            check_view(route.vehicle, landing, height)
+            if offset is not None:
+                check_view(route.vehicle, landing, height, offset)
+        for axis, value in zip("xy", point):
+            if value-radius < fence[axis+"_min"] or value+radius > fence[axis+"_max"]:
+                raise ValueError(label + " visual approach outside controller fence")
 
 
 def load_plan(mission_file, precision, controller_file):
@@ -196,6 +206,7 @@ def stages(route):
            else ["OFFBOARD_OUT", "SYNC_OUT", "ARM_OUT"])
     return (["PREPARE"] + out +
             ["OUT_%d" % i for i in range(1, n+1)] +
-            ["LAND_TARGET", "RELEASE", "CLOSE", "RESTART", "OFFBOARD_BACK", "SYNC_BACK", "ARM_BACK"] +
+            ["ACQUIRE_TARGET", "LAND_TARGET", "RELEASE", "CLOSE", "RESTART",
+             "OFFBOARD_BACK", "SYNC_BACK", "ARM_BACK"] +
             ["BACK_%d" % i for i in range(n, 0, -1)] +
             ["ACQUIRE", "VISUAL_LAND", "COMPLETE"])

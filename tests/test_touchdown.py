@@ -8,6 +8,7 @@ import numpy as np
 from mavros_msgs.msg import ExtendedState, State
 from rospy import Time
 
+from dual_mission.aircraft import DeliveryFix
 from dual_mission.manual import PhysicalAircraft, PhysicalPilot
 from precision_mission.link import StopMission
 
@@ -27,7 +28,8 @@ class TestTouchdown(unittest.TestCase):
         io.ctrl, io.sync, io.phase, io.write_servo = Mock(), Mock(), Mock(), Mock()
         io.data, io._pose_lock, io.last_reference = {}, threading.Lock(), None
         io.servo = {"position_flu_m": [.08, 0., -.06]}
-        io.route = SimpleNamespace(target=(2.08, -.5, 1.3, 0.), vehicle={})
+        io.route = SimpleNamespace(target=(1.8, -.5, 1.3, 0.), vehicle={})
+        io.delivery_fix = DeliveryFix((2.08, -.5), (2., -.5, 1.3, 0.))
         io.cfg = dict(ground_xy_m=.16, landing_timeout_s=5.)
         io.save("state", "LANDED")
         self.pilot = PhysicalPilot(io, {})
@@ -45,6 +47,26 @@ class TestTouchdown(unittest.TestCase):
         self.io.save("extended", status)
         self.io.save("pose", SimpleNamespace(xyz=np.array([*xy, z]), rotation=np.eye(3), stamp=self.t))
         self.io.save("speed", (self.t, speed))
+
+    def test_target_acquisition_failure_does_not_request_land_or_open(self):
+        self.pilot.acquire = Mock(side_effect=StopMission("No stable landing pad"))
+        self.pilot.land_request = Mock()
+        self.io.delivery_fix = None
+        with self.assertRaisesRegex(StopMission, "No stable landing pad"):
+            self.pilot.deliver()
+        self.pilot.acquire.assert_called_once_with(self.io.route.target, phase="ACQUIRE_TARGET",
+                                                   offset_flu=self.io.servo["position_flu_m"])
+        self.pilot.land_request.assert_not_called()
+        self.io.write_servo.assert_not_called()
+        self.assertFalse(self.pilot.delivery_complete)
+
+    def test_both_transfers_require_pose_ref_before_landing(self):
+        for target in (True, False):
+            self.io.save("state", "POSE_REF")
+            self.assertFalse(self.pilot.touchdown(target))
+            self.io.save("state", "POSE_CTRL")
+            with self.assertRaisesRegex(StopMission, "Unconfirmed touchdown"):
+                self.pilot.touchdown(target)
 
     def test_periodic_offset_does_not_move_the_disarm_boundary(self):
         self.sample(ext=9.95)

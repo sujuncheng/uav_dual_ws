@@ -7,6 +7,7 @@ from unittest.mock import Mock, patch
 
 import numpy as np
 
+from dual_mission.aircraft import DeliveryFix
 from dual_mission.manual import PhysicalPilot
 from precision_mission.link import StopMission, rpc
 from precision_mission.mission import PrecisionFlight
@@ -56,6 +57,7 @@ class TestTransitArrival(unittest.TestCase):
         self.io = io = Mock()
         out = [(0., 0., 1.3, 0.), (1., 0., 1.3, 0.), (2., 0., 1.3, 0.)]
         io.route = SimpleNamespace(vehicle={"environment": "physical"}, outbound=out, inbound=out[::-1])
+        io.delivery_fix = DeliveryFix((2.3, .05), (2.22, .05, 1.3, 0.))
         io.cfg = {"waypoint_timeout_s": 10.}
         io.owns_pose.return_value = io.stable.return_value = True
         self.pilot = PhysicalPilot(io, {})
@@ -93,6 +95,8 @@ class TestTransitArrival(unittest.TestCase):
             for returning in (False, True):
                 self.pilot.waypoints(returning)
         self.assertEqual(self.io.sync.wait.call_count, 6)
+        self.assertEqual([c.args[0] for c in self.pilot.go.call_args_list],
+                         self.io.route.outbound + [self.io.delivery_fix.departure] + self.io.route.inbound[1:])
 
     def test_simulated_routes_keep_original_threshold(self):
         self.pilot.vehicle["environment"] = "sim"

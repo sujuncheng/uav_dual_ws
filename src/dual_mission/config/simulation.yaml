@@ -1,7 +1,7 @@
 # 仅控制仿真任务是否自动开始。false 时在第二个终端执行 bash start_sim.sh --start。
 sim_auto_start: true
 
-# 两块着陆板只用于 Gazebo 布景和独立测量。控制程序不读取实际板心。
+# 此处放置两块起点板，只供 Gazebo 布景和验收。另两块投放板按 mission.yaml 的 target 布置。
 # xy 相对各自出生点。故意留出偏差以验证悬停测量与固定落点校位。
 uav1:
   pad_xy_m: [0.16, -0.10]

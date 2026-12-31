@@ -9,13 +9,15 @@ from test_plan import plan
 
 class TestBarrier(unittest.TestCase):
     def setUp(self):
-        cfg, routes, _ = plan()
-        self.b = Barrier(cfg, routes, "new", 1., 10.)
+        cfg, routes, landing = plan()
+        self.b = Barrier(cfg, routes, "new", 1., 10., landing_radius=landing["max_radius_m"])
         self.b.step = self.b.steps.index("OUT_2")
 
     def report(self, n, t, ready=True):
         msg = Progress(vehicle=n, run_id="new", step=self.b.step, stage=self.b.stage,
                        ready=ready, pose_valid=True, goal_stamp=Time.from_sec(.9))
+        if self.b.stage == "ACQUIRE_TARGET" and ready:
+            msg.delivery_xy_m = self.b.routes[n].target[:2]
         if self.b.stage.startswith("SYNC_"):
             msg.arm_at = Time.from_sec(self.b.execute_at)
         msg.header.stamp = Time.from_sec(t)
@@ -98,6 +100,35 @@ class TestBarrier(unittest.TestCase):
             self.b.update(.99, 10.1)
         with self.assertRaisesRegex(Abort, "clock"):
             self.b.update(1., 12.1)
+
+    def test_joint_target_fix_required_before_landing_and_release(self):
+        b = self.b
+        b.step = b.steps.index("ACQUIRE_TARGET")
+        self.tick(1.1, (True, False))
+        self.tick(1.4, (True, False))
+        self.assertEqual(b.stage, "ACQUIRE_TARGET")
+        self.tick(1.5)
+        self.tick(1.7)
+        self.assertEqual(b.stage, "LAND_TARGET")
+        self.assertGreater(b._deadline(), b.cfg["landing_timeout_s"] + b.cfg["post_disarm_delay_s"])
+        self.tick(1.8)
+        self.tick(2., (False, True))
+        self.tick(2.1)
+        self.tick(2.4)
+        self.assertEqual(b.stage, "LAND_TARGET")
+        self.tick(2.7)
+        self.assertEqual(b.stage, "RELEASE")
+
+    def test_target_lock_must_include_valid_return_geometry(self):
+        b = self.b
+        b.step = b.steps.index("ACQUIRE_TARGET")
+        for bad in ([], [2., float("nan")], [2.4, 3.4], [20., -6.]):
+            m = self.report("uav2", 1.1)
+            m.delivery_xy_m = bad
+            b.accept("uav2", m, 1.1, 10.1)
+            with self.assertRaisesRegex(Abort, "endpoint|delivery leg"):
+                self.tick(1.1, (True, None))
+            b.reports.clear()
 
     def test_release_wait_and_relaunch_delay(self):
         b = self.b

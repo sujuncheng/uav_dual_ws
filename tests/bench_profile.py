@@ -18,6 +18,14 @@ def read(file):
     return yaml.safe_load(file.read_text())
 
 
+def bench_pads(name, route):
+    """Independent ground truth. Both target offsets exceed the nominal rearm radius."""
+    side = 1. if name == "uav1" else -1.
+    x, y = route.target[:2]
+    return (dict(pad_xy_m=[x+.24*side, y+.08], pad_yaw_deg=-25.*side),
+            dict(pad_xy_m=[.14*side, -.06], pad_yaw_deg=12.))
+
+
 def make_profile(folder, base=None):
     create_site(folder)
     team = read(folder/"team.yaml")

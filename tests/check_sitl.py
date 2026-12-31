@@ -26,6 +26,110 @@ def same_position(a, b):
     return len(a) == len(b) and all(abs(x-y) < 1.e-6 for x, y in zip(a, b))
 
 
+def verify_approach(run, name, route, landing, sim, mine, start, *, target):
+    """Validate each vision session independently, including its own reference stream."""
+    acquire, descend, locked = (("ACQUIRE_TARGET", "LAND_TARGET", "TARGET_LOCKED") if target
+                                else ("ACQUIRE", "VISUAL_LAND", "HOME_LOCKED"))
+    prefix = name+"_target" if target else name
+    point = route.target if target else route.inbound[-1]
+    expected = point if target else sim["pad_xy_m"]
+    board_yaw = route.target[3] if target else sim["pad_yaw_deg"]
+    leg = [v for v in mine if (v["t"] < start["RESTART"]) == target]
+
+    def records(key):
+        return [v for v in leg if v["event"] == key]
+
+    def phases(value):
+        return [v for v in records("phase") if v["value"] == value]
+
+    enable = [e for e in records("vision") if e["value"]]
+    require(len(enable) == 1 and enable[0]["t"] >= start[acquire] and not records("vision")[-1]["value"],
+            name+" visual gate")
+    images, refs, pads = records("image"), records("reference"), records("pad")
+    states = [e["value"] for e in records("controller")]
+    require(not records("velocity") and "VEL_CTRL" not in states and states.count("POSE_REF") == 1 and
+            states[-6:] == ["POSE_CTRL", "PAUSED", "HOVER", "POSE_REF", "LANDING", "LANDED"],
+            name+" missing handover or interrupted POSE_REF session")
+    off = [e for e in records("vision") if not e["value"] and e["t"] >= enable[0]["t"]]
+    coarse, fine = phases("COARSE"), phases("FINE_SAMPLE")
+    require(len(pads) == len(off) == len(phases("PAD_LOCKED")) == 1 and refs and coarse and fine and
+            pads[0]["source"] == "/"+name+"/pilot" and pads[0]["frame"] == "map" and
+            start[acquire] <= refs[0]["t"] <= coarse[0]["t"] <= fine[-1]["t"] <= pads[0]["t"] and
+            pads[0]["t"] <= start[descend] and off[0]["t"] <= start[descend],
+            name+" expected coarse hold, new samples and one fixed map target before joint approach")
+    # Phase events are timed by the passive observer, which can trail the sender.
+    stamps = {e["stamp"] for e in images if e["stamp"] <= pads[0]["stamp"]
+              and e["stamp"]*1e-9 >= fine[-1]["t"]-.03}
+    require(len(stamps) >= landing["min_frames"] and
+            (max(stamps)-min(stamps))*1e-9 >= landing["min_sample_span_s"] and
+            images[0]["t"] >= start[acquire] and
+            max(e["stamp"] for e in images)*1e-9 <= start[descend] and
+            phases("ALIGN") and phases("DESCEND") and phases("SETTLE") and
+            phases("HANDOFF") and phases(locked),
+            name+" missing post-coarse samples or navigation-only descent")
+    xyz = pads[0]["xyz"]
+    lock_error = distance(xyz, expected)
+    require(lock_error < .08, name+" wrong locked XY in the local frame")
+    require(all(m["source"] == "/"+name+"/pilot" and m["frame"] == "map"
+                and m["valid_q"] and m["stamp"]*1e-9 >= start[acquire] for m in refs),
+            name+" invalid source, frame, time or quaternion")
+    before = [m for m in refs if m["stamp"]*1e-9 < start[descend]]
+    waiting = [m for m in before if m["stamp"]*1e-9 >= fine[-1]["t"]]
+    require(waiting and all(same_position(m["xyz"], waiting[0]["xyz"]) for m in waiting)
+            and all(m["yaw"] == refs[0]["yaw"] and
+                    distance(m["xyz"], point) <= landing["max_radius_m"] for m in before),
+            name+" changed hold at the peer barrier or exceeded the landing area")
+    speed = min(landing["coarse_speed_mps"], landing["max_xy_mps"])
+    require(all(distance(a["xyz"], b["xyz"]) <= .10*speed+1e-6
+                for a, b in zip(before, before[1:])), name+" excessive coarse step")
+    if distance(refs[0]["xyz"], xyz) > landing["coarse_tolerance_m"] + .06:
+        require(distance(waiting[0]["xyz"], xyz) < distance(refs[0]["xyz"], xyz),
+                name+" offset board did not get closer during coarse alignment")
+    gaps = [(b["stamp"]-a["stamp"])*1.e-9 for a, b in zip(refs, refs[1:])]
+    require(gaps and min(gaps) > 0. and max(gaps) < .30, name+" reference stream gap")
+    release_yaw = next((i for i, m in enumerate(refs) if m["yaw"] is None), 0)
+    require(release_yaw > 1 and all(m["yaw"] is None for m in refs[release_yaw:]),
+            name+" missing or reversed yaw release")
+    require(all(abs(m["xyz"][2]-refs[0]["xyz"][2]) < 1e-6 for m in refs[:release_yaw]),
+            name+" Z changed before alignment")
+    turns = [abs((math.degrees(b["yaw"]-a["yaw"])+180.) % 360. - 180.)
+             for a, b in zip(refs[:release_yaw-1], refs[1:release_yaw])]
+    require(max(turns) <= .10*landing["max_yaw_rate_deg_s"]+1e-6, name+" excessive yaw step")
+    heading = math.degrees(refs[release_yaw-1]["yaw"])
+    expected_yaw = board_yaw+landing["yaw_offset_deg"]
+    actual_heading = math.degrees(refs[release_yaw]["truth"][3])
+    if landing["align_yaw"]:
+        require(abs((heading-expected_yaw+180.) % 360. - 180.) < 5., name+" print heading mismatch")
+        require(abs((actual_heading-expected_yaw+180.) % 360. - 180.) <= landing["yaw_tolerance_deg"],
+                name+" aircraft not aligned at yaw release")
+    floor = xyz[2]+landing["handoff_height_m"]
+    # Check that the physical outlet, not the body centre, is over the target.
+    aim = xyz[:2]
+    if target:
+        dx, dy = route.vehicle["servo"]["position_flu_m"][:2]
+        a = math.radians(heading)
+        aim = [xyz[0]-dx*math.cos(a)+dy*math.sin(a), xyz[1]-dx*math.sin(a)-dy*math.cos(a)]
+    require(all(distance(m["xyz"], aim) < 1e-6 and m["xyz"][2] >= floor-1e-6
+                for m in refs[release_yaw:]) and abs(refs[-1]["xyz"][2]-floor) < 1e-6,
+            name+" moving pad or incorrect relative handoff height")
+    for a, b in zip(refs, refs[1:]):
+        require(distance(a["xyz"], b["xyz"]) <= .10*landing["max_xy_mps"]+1e-6 and
+                a["xyz"][2]-b["xyz"][2] <= .10*landing["descent_mps"]+1e-6,
+                name+" excessive reference step")
+    detector = Detector(Board(**route.vehicle["board"]))
+    calibration = Camera.from_yaml(route.vehicle["camera"]["calibration_file"])
+    raw = cv2.imread(str(run/(prefix+"_acquired_raw.png")), cv2.IMREAD_GRAYSCALE)
+    debug = cv2.imread(str(run/(prefix+"_acquired_debug.png")))
+    require(raw is not None and debug is not None and raw.shape == debug.shape[:2] and
+            detector.detect(raw, calibration).camera_m is not None,
+            name+" invalid captured acquisition images")
+    return dict(camera_frames=len(images), fixed_pad_map=xyz, airframe_xy=aim,
+                lock_xy_error_m=lock_error, vision_off_s=off[0]["t"],
+                references=len(refs), max_reference_gap_s=max(gaps),
+                approach_yaw_deg=heading, measured_yaw_at_descent_deg=actual_heading,
+                handoff_z_m=refs[-1]["xyz"][2])
+
+
 def verify(run):
     events = load_lines(run/"events.jsonl")
     observed = load_lines(run/"observed.jsonl")
@@ -68,13 +172,13 @@ def verify(run):
         def records(key):
             return [v for v in mine if v["event"] == key]
 
-        def phases(value):
-            return [v for v in records("phase") if v["value"] == value]
-
         require(field[name]["system"] == i and field[name]["source"] == "/gazebo" and
                 field[name]["topic"] == "/"+name+"/camera/rgb/image_raw" and
                 field[name]["frame"] == name+"/camera_optical_frame", name+" camera namespace")
-        plan = route.outbound+route.inbound
+        target_info, home_info = (verify_approach(run, name, route, landing, simulation[name],
+                                                  mine, start, target=target) for target in (True, False))
+        departure = (*target_info["airframe_xy"], *route.target[2:])
+        plan = route.outbound + (departure,) + route.inbound[1:]
         points = records("goal")
         require(len(points) == len(plan), "wrong waypoint count "+name)
         require(len(set(p["id"] for p in points)) == len(points), "duplicate goal stamp")
@@ -123,81 +227,6 @@ def verify(run):
             require(-.001 <= when-scheduled <= .10, "missed scheduled arm time")
         require(arm_back >= release_confirmed+cfg["relaunch_delay_s"]-.01,
                 "relaunch delay not respected")
-        enable = [e for e in records("vision") if e["value"]]
-        require(len(enable) == 1 and enable[0]["t"] >= start["ACQUIRE"] and not records("vision")[-1]["value"],
-                name+" visual gate")
-        images, refs, pads = records("image"), records("reference"), records("pad")
-        states = [e["value"] for e in records("controller")]
-        require(not records("velocity") and "VEL_CTRL" not in states and states.count("POSE_REF") == 1 and
-                states[-6:] == ["POSE_CTRL", "PAUSED", "HOVER", "POSE_REF", "LANDING", "LANDED"],
-                name+" missing handover or interrupted POSE_REF session")
-        off = [e for e in records("vision") if not e["value"] and e["t"] >= enable[0]["t"]]
-        coarse, fine = phases("COARSE"), phases("FINE_SAMPLE")
-        require(len(pads) == len(off) == len(phases("PAD_LOCKED")) == 1 and refs and coarse and fine and
-                pads[0]["source"] == "/"+name+"/pilot" and pads[0]["frame"] == "map" and
-                start["ACQUIRE"] <= refs[0]["t"] <= coarse[0]["t"] <= fine[-1]["t"] <= pads[0]["t"] and
-                pads[0]["t"] <= start["VISUAL_LAND"] and off[0]["t"] <= start["VISUAL_LAND"],
-                name+" expected coarse hold, new samples and one fixed map target before joint approach")
-        # Phase events are timed by the passive observer, which can trail the sender.
-        stamps = {e["stamp"] for e in images if e["stamp"] <= pads[0]["stamp"]
-                  and e["stamp"]*1e-9 >= fine[-1]["t"]-.03}
-        require(len(stamps) >= landing["min_frames"] and
-                (max(stamps)-min(stamps))*1e-9 >= landing["min_sample_span_s"] and
-                images[0]["t"] >= start["ACQUIRE"] and
-                max(e["stamp"] for e in images)*1e-9 <= start["VISUAL_LAND"] and
-                phases("ALIGN") and phases("DESCEND") and phases("SETTLE") and
-                phases("HANDOFF") and phases("HOME_LOCKED"),
-                name+" missing post-coarse samples or navigation-only descent")
-        xyz = pads[0]["xyz"]
-        lock_error = distance(xyz, simulation[name]["pad_xy_m"])
-        require(lock_error < .08, name+" wrong locked XY in the local frame")
-        require(all(m["source"] == "/"+name+"/pilot" and m["frame"] == "map"
-                    and m["valid_q"] and m["stamp"]*1e-9 >= start["ACQUIRE"] for m in refs),
-                name+" invalid source, frame, time or quaternion")
-        before = [m for m in refs if m["stamp"]*1e-9 < start["VISUAL_LAND"]]
-        waiting = [m for m in before if m["stamp"]*1e-9 >= fine[-1]["t"]]
-        require(waiting and all(same_position(m["xyz"], waiting[0]["xyz"]) for m in waiting)
-                and all(m["yaw"] == refs[0]["yaw"] and
-                        distance(m["xyz"], route.inbound[-1]) <= landing["max_radius_m"] for m in before),
-                name+" changed hold at the peer barrier or exceeded the landing area")
-        speed = min(landing["coarse_speed_mps"], landing["max_xy_mps"])
-        require(all(distance(a["xyz"], b["xyz"]) <= .10*speed+1e-6
-                    for a, b in zip(before, before[1:])), name+" excessive coarse step")
-        if distance(refs[0]["xyz"], xyz) > landing["coarse_tolerance_m"] + .06:
-            require(distance(waiting[0]["xyz"], xyz) < distance(refs[0]["xyz"], xyz),
-                    name+" offset board did not get closer during coarse alignment")
-        gaps = [(b["stamp"]-a["stamp"])*1.e-9 for a, b in zip(refs, refs[1:])]
-        require(gaps and min(gaps) > 0. and max(gaps) < .30, name+" reference stream gap")
-        release_yaw = next((i for i, m in enumerate(refs) if m["yaw"] is None), 0)
-        require(release_yaw > 1 and all(m["yaw"] is None for m in refs[release_yaw:]),
-                name+" missing or reversed yaw release")
-        require(all(abs(m["xyz"][2]-refs[0]["xyz"][2]) < 1e-6 for m in refs[:release_yaw]),
-                name+" Z changed before alignment")
-        turns = [abs((math.degrees(b["yaw"]-a["yaw"])+180.) % 360. - 180.)
-                 for a, b in zip(refs[:release_yaw-1], refs[1:release_yaw])]
-        require(max(turns) <= .10*landing["max_yaw_rate_deg_s"]+1e-6, name+" excessive yaw step")
-        heading = math.degrees(refs[release_yaw-1]["yaw"])
-        expected_yaw = simulation[name]["pad_yaw_deg"]+landing["yaw_offset_deg"]
-        actual_heading = math.degrees(refs[release_yaw]["truth"][3])
-        if landing["align_yaw"]:
-            require(abs((heading-expected_yaw+180.) % 360. - 180.) < 5., name+" print heading mismatch")
-            require(abs((actual_heading-expected_yaw+180.) % 360. - 180.) <= landing["yaw_tolerance_deg"],
-                    name+" aircraft not aligned at yaw release")
-        floor = xyz[2]+landing["handoff_height_m"]
-        require(all(distance(m["xyz"], xyz) < 1e-6 and m["xyz"][2] >= floor-1e-6
-                    for m in refs[release_yaw:]) and abs(refs[-1]["xyz"][2]-floor) < 1e-6,
-                name+" moving pad or incorrect relative handoff height")
-        for a, b in zip(refs, refs[1:]):
-            require(distance(a["xyz"], b["xyz"]) <= .10*landing["max_xy_mps"]+1e-6 and
-                    a["xyz"][2]-b["xyz"][2] <= .10*landing["descent_mps"]+1e-6,
-                    name+" excessive reference step")
-        detector = Detector(Board(**route.vehicle["board"]))
-        calibration = Camera.from_yaml(route.vehicle["camera"]["calibration_file"])
-        raw = cv2.imread(str(run/(name+"_acquired_raw.png")), cv2.IMREAD_GRAYSCALE)
-        debug = cv2.imread(str(run/(name+"_acquired_debug.png")))
-        require(raw is not None and debug is not None and raw.shape == debug.shape[:2] and
-                detector.detect(raw, calibration).camera_m is not None,
-                name+" invalid captured acquisition images")
         final_xy = tuple(float(trace[-1][k+str(i)]) for k in "xy")
         home_error = distance(final_xy, route.field(simulation[name]["pad_xy_m"]))
         require(home_error < .08 and float(trace[-1]["z"+str(i)]) < .09 and records("ground")[-1]["value"] == 1,
@@ -209,12 +238,7 @@ def verify(run):
                                          arm_request_s=[arm_out, arm_back],
                                          armed_feedback_s=[flights[1][0], flights[3][0]],
                                          liftoff_s=lifts, delivery_error_m=delivery_error, home_error_m=home_error,
-                                         camera_frames=len(images), fixed_pad_map=pads[0]["xyz"],
-                                         lock_xy_error_m=lock_error, vision_off_s=off[0]["t"],
-                                         references=len(refs), max_reference_gap_s=max(gaps),
-                                         approach_yaw_deg=heading, measured_yaw_at_descent_deg=actual_heading,
-                                         handoff_z_m=refs[-1]["xyz"][2],
-                                         final_disarmed=True)
+                                         target_approach=target_info, final_disarmed=True, **home_info)
     a, b = results["vehicles"].values()
     for key in ("arm_request_s", "armed_feedback_s", "liftoff_s"):
         results[key[:-2]+"_skew_s"] = [abs(x-y) for x, y in zip(a[key], b[key])]

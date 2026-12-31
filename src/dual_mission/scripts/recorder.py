@@ -43,6 +43,7 @@ class Recorder:
         self.seen_ids = {n: set() for n in NAMES}
         self.bridge = CvBridge()
         self.saved = set()
+        self.pad_name = {n: n+"_target" for n in NAMES}
         self.subs = [rospy.Subscriber("/gazebo/model_states", ModelStates, self.models, queue_size=1)]
         self.acks = {}
         for n in NAMES:
@@ -84,6 +85,8 @@ class Recorder:
         n, key = args
         with self.lock:
             state = self.state[n]
+            if key == "phase" and msg.data == "ACQUIRE":
+                self.pad_name[n] = n  # Preserve the original home capture filenames.
             if key == "servo":
                 self.servo(n, msg)
                 return
@@ -137,7 +140,7 @@ class Recorder:
 
     def capture(self, raw, info, debug, obs, n):
         if not obs.metric_valid or not obs.detected:
-            key = n+"_invalid"
+            key = self.pad_name[n]+"_invalid"
             if key not in self.saved:
                 self.saved.add(key)
                 self.log(n, "invalid_frame", reason=obs.reason, stamp=obs.header.stamp.to_nsec())
@@ -149,7 +152,7 @@ class Recorder:
             return
         self.log(n, "image", stamp=obs.header.stamp.to_nsec(), ids=list(obs.ids), offset=[obs.du, obs.dv],
                  center=xyz(obs.center_camera), reprojection=obs.reprojection_px)
-        prefix = n+"_acquired"
+        prefix = self.pad_name[n]+"_acquired"
         if prefix in self.saved:
             return
         self.saved.add(prefix)

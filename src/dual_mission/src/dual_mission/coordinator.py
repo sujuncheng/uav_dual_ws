@@ -9,7 +9,7 @@ from dual_mission.msg import Progress, Step
 from dual_mission.plan import NAMES
 
 
-def coordinate(run, cfg, routes, pub):
+def coordinate(run, cfg, routes, pub, *, landing_radius):
     events = (run/"events.jsonl").open("w", buffering=1)
     incoming = SimpleQueue()
     subscriptions = [rospy.Subscriber("/"+n+"/progress", Progress, lambda m, key=n: incoming.put((key, m)),
@@ -19,7 +19,8 @@ def coordinate(run, cfg, routes, pub):
         if time.monotonic() > deadline:
             raise Abort("No ROS clock")
         time.sleep(.02)
-    gate = Barrier(cfg, routes, run.name, rospy.Time.now().to_sec(), time.monotonic())
+    gate = Barrier(cfg, routes, run.name, rospy.Time.now().to_sec(), time.monotonic(),
+                   landing_radius=landing_radius)
 
     def log(what, **fields):
         record = dict(t=rospy.get_time(), step=gate.step, stage=gate.stage, event=what, **fields)

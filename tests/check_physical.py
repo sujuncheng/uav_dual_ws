@@ -1,5 +1,6 @@
 """End-to-end hardware interface test under tests/run_physical_mock.sh only."""
 import json
+import math
 import os
 from pathlib import Path
 import signal
@@ -10,6 +11,7 @@ import time
 
 import rosgraph
 
+from bench_profile import bench_pads
 from dual_mission.plan import NAMES
 from dual_mission.site import load_site
 
@@ -299,22 +301,30 @@ def verify_result(site, path, run, controllers=None):
                         if (p.parent/"pilot.log").exists()]
         log = fcu_log.read_text().splitlines()
         land = [tuple(map(float, s.split()[2:])) for s in log if s.startswith("land request")]
-        target = site.routes[name].outbound[-1]
-        check(len(land) == 2 and abs(land[0][0]-target[0]) < .075 and abs(land[0][1]-target[1]) < .075,
-              "Missed the compensated delivery waypoint")
-        check(len(land) == 2 and abs(land[1][0]-(.14 if name == "uav1" else -.14)) < .04
-              and abs(land[1][1]+.06) < .04, "Did not land on fixed bench target")
-        check(abs(land[1][2]-site.landing["handoff_height_m"]) <= .05 and
-              abs(land[1][3]-12.) < 2., "Unexpected pad-relative height or approach yaw")
-        free, = [i for i, s in enumerate(log) if s.startswith("free yaw at")]
-        check(log.index("phase ALIGN") < free < log.index("phase HANDOFF") and
-              "invalid free-yaw output" not in log, "Controller did not release yaw while holding XYZ")
-        check(log.index("phase COARSE") < log.index("phase FINE_SAMPLE") < log.index("phase PAD_LOCKED"),
-              "Missing coarse alignment before pad lock")
-        check([s for s in log if s in ("phase PAD_LOCKED", "phase ALIGN", "phase DESCEND",
-                                       "phase SETTLE", "phase HANDOFF", "phase HOME_LOCKED")] ==
-              ["phase PAD_LOCKED", "phase ALIGN", "phase DESCEND", "phase SETTLE",
-               "phase HANDOFF", "phase HOME_LOCKED"], "Unexpected landing sequence")
+        route = site.routes[name]
+        check(len(land) == 2, "Expected two landing requests")
+        check("invalid free-yaw output" not in log, "Controller did not hold XYZ")
+        cursor = 0
+        for i, pad in enumerate(bench_pads(name, route)):
+            x, y, z, yaw = land[i]
+            if i == 0:
+                dx, dy = route.vehicle["servo"]["position_flu_m"][:2]
+                a = math.radians(yaw)
+                x, y = x+dx*math.cos(a)-dy*math.sin(a), y+dx*math.sin(a)+dy*math.cos(a)
+            check(math.dist((x, y), pad["pad_xy_m"]) < .04, "Missed bench pad %d" % i)
+            check(abs(z-site.landing["handoff_height_m"]) <= .05 and
+                  abs(yaw-pad["pad_yaw_deg"]) < 2., "Unexpected handoff height or approach yaw")
+            acquire, locked = (("ACQUIRE_TARGET", "TARGET_LOCKED"), ("ACQUIRE", "HOME_LOCKED"))[i]
+            end = log.index("phase "+locked, cursor)+1
+            leg = log[cursor:end]
+            cursor = end
+            free, = [j for j, s in enumerate(leg) if s.startswith("free yaw at")]
+            check(leg.index("phase ALIGN") < free < leg.index("phase HANDOFF"),
+                  "Controller did not release yaw during descent")
+            required = [acquire, "COARSE", "FINE_SAMPLE", "PAD_LOCKED", "ALIGN", "DESCEND",
+                        "SETTLE", "HANDOFF", locked]
+            phases = [s[6:] for s in leg if s.startswith("phase ") and s[6:] in required]
+            check(phases == required, "Unexpected landing sequence: "+str(phases))
         check(sum(s.startswith("mock operator ready") for s in log) == 1, "Return needed operator input")
         mode, = [s for s in log if s.startswith("mode request")]
         arm, = [s for s in log if s.startswith("arm request")]
@@ -326,15 +336,18 @@ def verify_result(site, path, run, controllers=None):
         check(float(mode.split()[-1]) >= begins["OFFBOARD_BACK"] and
               0. <= float(arm.split()[-1])-schedule < .15, "Wrong joint arming time")
         goals = [tuple(map(float, s.split()[1:])) for s in log if s.startswith("goal ")]
-        route = site.routes[name]
         check(len(goals) == 2*len(route.outbound), "Unexpected goal count")
-        first = goals[len(route.outbound)]
-        check(first[3] >= max(e["t"] for e in ready) and first[:3] == route.inbound[0][:3]
-              and first[2] == route.target[2], "Missing joint takeoff at delivery height")
-        for stage in ("MANUAL_OUT", "OFFBOARD_BACK", "SYNC_BACK", "ARM_BACK"):
+        n = len(route.outbound)
+        first = goals[n]
+        check(first[3] >= max(e["t"] for e in ready) and math.dist(first[:2], land[0][:2]) < .04
+              and first[2] == route.target[2], "Missing joint takeoff over the corrected delivery point")
+        expected = route.outbound + route.inbound[1:]
+        check([g[:3] for g in goals[:n]+goals[n+1:]] == [p[:3] for p in expected], "Changed route")
+        for stage in ("MANUAL_OUT", "ACQUIRE_TARGET", "LAND_TARGET", "OFFBOARD_BACK", "SYNC_BACK",
+                      "ARM_BACK", "ACQUIRE", "VISUAL_LAND"):
             check(any(e.get("vehicle") == name and e["stage"] == stage and e["event"] == "READY"
                       for e in events), "Skipped launch readiness")
-    print("[mock] PASS  two flights, two independent controllers per aircraft, one ground release each")
+    print("[mock] PASS  two visual landings and two independent controllers per aircraft, one ground release each")
 
 
 if __name__ == "__main__":

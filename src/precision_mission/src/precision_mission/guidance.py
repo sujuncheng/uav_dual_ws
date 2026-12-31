@@ -7,7 +7,7 @@ import numpy as np
 
 from precision_vision.model import Board, Camera
 from precision_vision.plane import estimate_pad
-from .geometry import camera_rotation, pose_at, wrap_deg
+from .geometry import body_xy, camera_rotation, pose_at, wrap_deg
 
 
 @dataclass(frozen=True)
@@ -22,7 +22,7 @@ class Guidance:
 class LandingGuide:
     hold_tolerance = .09  # measured XYZ relative to the post-coarse hold, in metres
 
-    def __init__(self, config, vehicle, last_waypoint, max_lead=.6):
+    def __init__(self, config, vehicle, last_waypoint, max_lead=.6, *, offset_flu=(0., 0.)):
         self.cfg = config
         self.center = np.asarray(last_waypoint[:2])
         self.axis_lead = min(.15, max_lead * .6)  # leave room for horizontal and vertical lag together
@@ -35,7 +35,8 @@ class LandingGuide:
         self.samples = deque(maxlen=512)
         self.stamp = 0.
         self.reason = "waiting"
-        self.target = self.yaw_deg = None
+        self.target = self.yaw_deg = self.aim_xy = None
+        self.offset_flu = offset_flu
         self.count = 0
         self.span = self.scatter = 0.
         self.reference = self.previous = None
@@ -161,6 +162,11 @@ class LandingGuide:
             self.reference = hold if hold is not None else (*pose.xyz, pose.yaw_deg)
             self.yaw_goal = (wrap_deg(self.yaw_deg + self.cfg["yaw_offset_deg"])
                              if self.cfg["align_yaw"] else self.reference[3])
+            # Keep the measured board immutable. Only the airframe aim changes for delivery.
+            self.aim_xy = np.asarray(body_xy(self.target, self.yaw_goal, self.offset_flu))
+            if np.linalg.norm(self.aim_xy - self.center) > self.cfg["max_radius_m"]:
+                raise ValueError("Compensated landing point outside landing area")
+            self.aim_xy.setflags(write=False)
         self.previous = pose
         return self.reference
 
@@ -179,7 +185,7 @@ class LandingGuide:
         return (self.descending and self.stage == "HANDOFF" and
                 self.stable_count >= cfg["stable_poses"] and pose.stamp-self.since >= cfg["stable_s"]
                 and speed <= cfg["track_max_speed_mps"] and pose.tilt_deg <= cfg["max_tilt_deg"]
-                and np.linalg.norm(self.target[:2] - pose.xyz[:2]) <= cfg["handoff_xy_m"]
+                and np.linalg.norm(self.aim_xy - pose.xyz[:2]) <= cfg["handoff_xy_m"]
                 and pose.xyz[2] - self.target[2] <= cfg["handoff_height_m"] + .05
                 and self.reference[2] <= self.target[2] + cfg["handoff_height_m"] + 1e-6)
 
@@ -195,7 +201,7 @@ class LandingGuide:
         dt = min(dt, .10)
         self.previous = pose
         xy, height = pose.xyz[:2], pose.xyz[2] - self.target[2]
-        error = float(np.linalg.norm(self.target[:2] - xy))
+        error = float(np.linalg.norm(self.aim_xy - xy))
         yaw_error = wrap_deg(self.yaw_goal - pose.yaw_deg)
         if not fresh or pose.tilt_deg > cfg["max_tilt_deg"]:
             self._reset()
@@ -205,7 +211,7 @@ class LandingGuide:
         # Advance from the previous reference. Never accumulate a backlog during a pause.
         rxy = np.asarray(self.reference[:2])
         z, yaw = self.reference[2:]
-        gap = self.target[:2] - rxy
+        gap = self.aim_xy - rxy
         step = cfg["max_xy_mps"] * dt
         remaining = float(np.linalg.norm(gap))
         # Limit excess lead, but still advance when that brings the reference
@@ -213,7 +219,7 @@ class LandingGuide:
         if remaining > 0. and (rxy - xy) @ gap >= 0.:
             step = min(step, max(0., self.axis_lead - np.linalg.norm(rxy-xy)))
         if remaining <= step + 1e-9:
-            rxy = self.target[:2]
+            rxy = self.aim_xy
         else:
             rxy = rxy + step * gap / remaining
         if not self.descent_started:

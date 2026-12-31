@@ -75,8 +75,10 @@ def fcu(name):
         target = msg
 
     def phase(msg):
-        nonlocal arm_time
+        nonlocal arm_time, free_yaw_observed
         print("phase", msg.data, flush=True)
+        if msg.data in ("ACQUIRE_TARGET", "ACQUIRE"):
+            free_yaw_observed = False
         if msg.data == "MANUAL_OUT":
             # Only the first launch has a mock pilot. The second requires real ROS service calls.
             arm_time = time.monotonic() + (.35 if name == "uav1" else 1.05)
@@ -161,6 +163,7 @@ def fcu(name):
 
 def camera(name):
     """Publish actual raw/CameraInfo pairs on non-default topics in the sealed bench."""
+    from bench_profile import bench_pads
     from projection_fixture import Projector
     site = load_site(ROOT, name)
     vehicle = site.routes[name].vehicle
@@ -171,8 +174,9 @@ def camera(name):
     info = rospy.Publisher(cam["info_topic"], CameraInfo, queue_size=1)
     ci = CameraInfo(**read_intrinsics(cam["calibration_file"]))
     ci.header.frame_id = cam["frame_id"]
-    vehicle["simulation"] = dict(pad_xy_m=[.14 if name == "uav1" else -.14, -.06], pad_yaw_deg=12.)
-    camera = Projector(vehicle, {"landing": site.landing}, "src/precision_vision/data/aruco.png")
+    cameras = [Projector(dict(vehicle, simulation=pad), {"landing": site.landing},
+                         "src/precision_vision/data/aruco.png")
+               for pad in bench_pads(name, site.routes[name])]
     count, sampling = 0, False
 
     def phase(msg):
@@ -186,7 +190,9 @@ def camera(name):
             return
         # Every other image is blank even during acquisition. All post-lock
         # frames are blank. The camera clock sits between adjacent 40 Hz poses.
-        data = camera.render(Pose.from_msg(pose)) if sampling and count % 4 == 0 else camera.blank
+        sample = Pose.from_msg(pose)
+        camera = min(cameras, key=lambda c: math.dist(c.world.mean(axis=0), sample.xyz))
+        data = camera.render(sample) if sampling and count % 4 == 0 else camera.blank
         ci.header.stamp = pose.header.stamp + rospy.Duration.from_sec(.010)
         info.publish(ci)
         raw.publish(Image(header=ci.header, width=ci.width, height=ci.height,

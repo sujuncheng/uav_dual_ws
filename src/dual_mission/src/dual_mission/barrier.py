@@ -9,8 +9,9 @@ class Abort(RuntimeError):
 
 
 class Barrier:
-    def __init__(self, cfg, routes, run_id, now, wall):
+    def __init__(self, cfg, routes, run_id, now, wall, *, landing_radius=None):
         self.cfg, self.routes, self.run_id = cfg, routes, run_id
+        self.landing_radius = landing_radius
         self.steps = stages(routes[NAMES[0]])
         self.physical = "MANUAL_OUT" in self.steps
         self.step = 0
@@ -73,10 +74,9 @@ class Barrier:
         if self.stage in ("PREPARE", "RESTART", "OFFBOARD_OUT", "OFFBOARD_BACK", "MANUAL_OUT"):
             delay_stage = "RESTART" if self.physical else "OFFBOARD_BACK"
             return cfg["startup_timeout_s"] + (cfg["relaunch_delay_s"] if self.stage == delay_stage else 0.)
-        if self.stage in ("VISUAL_LAND", "ACQUIRE"):
-            return cfg["landing_timeout_s"] + 60
-        if self.stage == "LAND_TARGET":
-            return cfg["landing_timeout_s"] + cfg["post_disarm_delay_s"]
+        if self.stage in ("ACQUIRE_TARGET", "LAND_TARGET", "ACQUIRE", "VISUAL_LAND"):
+            delay = cfg["post_disarm_delay_s"] if self.stage == "LAND_TARGET" else 0.
+            return cfg["landing_timeout_s"] + 60 + delay
         if self.stage in ("RELEASE", "CLOSE"):
             return 8 + cfg["open_s"]
         if self.stage.startswith(("SYNC_", "ARM_", "COMPLETE")):
@@ -134,10 +134,15 @@ class Barrier:
             self.together = None
             return False
         # Manual split launches also pass this gate, even without --check-pair.
-        if self.stage == "PREPARE" and self.physical:
+        # Recheck both return legs with the actual compensated fixes before either descent.
+        visual = self.stage == "ACQUIRE_TARGET"
+        if (self.stage == "PREPARE" and self.physical) or visual:
             endpoints = {n: self.reports[n][2].delivery_xy_m for n in NAMES}
+            radius = self.landing_radius if visual else None
+            if visual and radius is None:
+                raise Abort("Missing target landing radius")
             try:
-                check_delivery(self.routes, endpoints, self.cfg["min_separation_m"])
+                check_delivery(self.routes, endpoints, self.cfg["min_separation_m"], visual_radius=radius)
             except ValueError as exc:
                 raise Abort(str(exc)) from exc
         if self.together is None:

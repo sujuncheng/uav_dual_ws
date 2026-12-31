@@ -145,7 +145,7 @@ def load_precision(path, vehicle):
     return {"drop": {"enabled": True}, "landing": landing}
 
 
-def check_view(vehicle, landing, height):
+def check_view(vehicle, landing, height, center_flu=(0., 0.)):
     """Check the expected centre marker from the acquisition hover, before alignment."""
     camera = vehicle["camera"]
     model = camera.get("intrinsics") or Camera.from_yaml(camera["calibration_file"])
@@ -153,6 +153,7 @@ def check_view(vehicle, landing, height):
     angle = np.arange(32) * (2 * np.pi / 32.)
     circle = np.column_stack((radius * np.cos(angle), radius * np.sin(angle),
                               np.full(32, -height)))
+    circle[:, :2] += center_flu[:2]
     points = (circle - camera["position_flu_m"]) @ camera_rotation(camera)
     if np.min(points[:, 2]) <= 0:
         raise ValueError("Pad is behind camera at acquisition")

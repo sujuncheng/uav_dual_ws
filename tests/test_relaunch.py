@@ -8,7 +8,7 @@ import numpy as np
 from mavros_msgs.msg import ExtendedState, State, SysStatus
 from rospy import Time
 
-from dual_mission.aircraft import BATTERY, PREARM_CHECK
+from dual_mission.aircraft import BATTERY, PREARM_CHECK, DeliveryFix
 from dual_mission.manual import PhysicalAircraft, PhysicalPilot
 from dual_mission.msg import Step
 from dual_mission.relaunch import ReturnLaunch
@@ -35,7 +35,8 @@ class TestAutomaticReturn(unittest.TestCase):
         io.connected = Mock(return_value=True)
         io.cfg = dict(ground_xy_m=.16, startup_timeout_s=180.)
         io.servo = dict(position_flu_m=[.08, .02, 0.])
-        io.route = SimpleNamespace(inbound=[(2., -.5, 1.37, 0.)], target=(2.08, -.48, 1.37, 0.))
+        io.route = SimpleNamespace(inbound=[(1.7, -.5, 1.37, 0.)], target=(1.78, -.48, 1.37, 0.))
+        io.delivery_fix = DeliveryFix((2.08, -.48), (2., -.5, 1.37, 0.))
         self.pose = SimpleNamespace(xyz=np.array([2., -.5, .015]), rotation=np.eye(3))
         io.telemetry = Mock(return_value=(self.pose, .01))
         self.ext = ExtendedState(landed_state=ExtendedState.LANDED_STATE_ON_GROUND)
@@ -62,6 +63,12 @@ class TestAutomaticReturn(unittest.TestCase):
         order.header.stamp = Time.from_sec(9.97)
         self.io.sync.guard.return_value = order
         return order
+
+    def test_cannot_rearm_without_a_confirmed_delivery_fix(self):
+        self.io.delivery_fix = None
+        with self.assertRaisesRegex(StopMission, "Missing visual return departure"):
+            self.relaunch.can_arm()
+        self.assertFalse(self.io.return_arm_attempted)
 
     def test_cannot_automatically_arm_outbound_or_before_close(self):
         self.io.sync.stage = "MANUAL_OUT"

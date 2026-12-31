@@ -138,5 +138,5 @@ def load_site(path, local_name=None):
     check_separation(routes, landing["max_radius_m"], cfg["min_separation_m"],
                      defer_delivery=local_name is not None)
     return Site(folder, team, cfg, routes, controls, connections, hardware_ids, landing,
-                # Both aircraft must understand the same round-trip stamp protocol.
-                _digest(folder, site_templates(), protocol=b"dual-round-trip-v4\0"))
+                # Both aircraft must understand the same two-landing stage sequence.
+                _digest(folder, site_templates(), protocol=b"dual-round-trip-v5\0"))

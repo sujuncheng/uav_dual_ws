@@ -34,6 +34,9 @@ class TestRoute(unittest.TestCase):
             self.assertEqual(route.inbound, tuple(reversed(route.outbound)))
             self.assertEqual(route.outbound[-1], route.inbound[0])
             self.assertEqual(stages(route).count("RELEASE"), 1)
+            i = stages(route).index("ACQUIRE_TARGET")
+            self.assertEqual(stages(route)[i-1:i+4], ["OUT_4", "ACQUIRE_TARGET", "LAND_TARGET",
+                                                       "RELEASE", "CLOSE"])
             self.assertEqual(stages(route)[-4:], ["BACK_1", "ACQUIRE", "VISUAL_LAND", "COMPLETE"])
 
     def test_rotated_outlet_compensated_once(self):
@@ -100,6 +103,20 @@ class TestRoute(unittest.TestCase):
         cfg = load_yaml(MISSION)
         cfg["uav2"]["origin_xy_m"] = [0., 0.]
         with self.assertRaisesRegex(ValueError, "landing areas"):
+            plan(cfg)
+
+    def test_target_approach_is_checked_in_its_own_map_area(self):
+        cfg = load_yaml(MISSION)
+        cfg["uav1"]["target"][0] = 9.7
+        with self.assertRaisesRegex(ValueError, "Target visual approach outside"):
+            plan(cfg)
+        cfg = load_yaml(MISSION)
+        cfg["uav2"]["target"] = [2.4, .70, 1.3, 0.]
+        with self.assertRaisesRegex(ValueError, "target visual landing areas"):
+            plan(cfg)
+        cfg = load_yaml(MISSION)
+        cfg["uav2"]["servo"]["position_flu_m"][0] = .75
+        with self.assertRaisesRegex(ValueError, "outside target landing area"):
             plan(cfg)
 
     def test_waiting_and_degenerate_legs(self):

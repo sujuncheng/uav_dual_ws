@@ -1,4 +1,5 @@
 """One controller per flight, one owning ROS pilot on each aircraft."""
+from dataclasses import dataclass
 import signal
 import subprocess
 import threading
@@ -116,11 +117,19 @@ def call_once(service, kind, args, guard, before_send=None):
     return result[0]
 
 
+@dataclass(frozen=True)
+class DeliveryFix:
+    """Local board centre for release, and airframe waypoint for the return ascent."""
+    pad_xy: tuple
+    departure: tuple
+
+
 class GroundLink(Link):
     def __init__(self, sync, ctrl, route, cfg):
         self.sync, self.ctrl, self.route, self.cfg = sync, ctrl, route, cfg
         self.monitor_ground = False
         self.ground_fault = None
+        self.delivery_fix = None
         super().__init__(route.vehicle["environment"], route.vehicle["servo"])
         self.subscribe("/mavros/extended_state", ExtendedState, self._extended)
         self.sync.link = self
@@ -174,8 +183,10 @@ class GroundLink(Link):
             if dxy > .18:
                 return "Return airframe outside departure radius: dxy=%.4fm" % dxy
         if target:
+            if self.delivery_fix is None:
+                return "Missing visual delivery fix"
             outlet = pose.xyz + pose.rotation @ self.servo["position_flu_m"]
-            dxy = distance(outlet, self.route.target)
+            dxy = distance(outlet, self.delivery_fix.pad_xy)
             if dxy > self.cfg["ground_xy_m"]:
                 return "Outlet outside ground delivery radius: dxy=%.4fm limit=%.4fm" % (
                     dxy, self.cfg["ground_xy_m"])
@@ -226,7 +237,8 @@ class Aircraft(GroundLink):
 
     def _publish_reference(self, msg):
         # SITL only. Drop packets after acceptance to exercise the actual controller's watchdog.
-        if self.sync.name == "uav2" and self.sync.fault == "ref_loss" and self.ref_owned:
+        if (self.sync.name == "uav2" and self.sync.fault == "ref_loss"
+                and self.sync.stage == "VISUAL_LAND" and self.ref_owned):
             if self.phase_name == "DESCEND" and self.cut_height is None:
                 self.cut_height = msg.pose.position.z - .06
             if self.cut_height is not None and msg.pose.position.z <= self.cut_height:

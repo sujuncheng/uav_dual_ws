@@ -5,7 +5,7 @@ drop:
 landing:
   pad_z_m: 0.0                # 预期板面 map Z，用于排除明显错误的解算
   handoff_height_m: 0.40      # 相对锁定板面高度，接近此值并稳定后移交飞控
-  max_radius_m: 0.70          # 最后航点附近允许校位的半径
+  max_radius_m: 0.70          # 以 target 预期板心或起点为圆心的校位半径
   max_plane_error_m: 0.22     # 视觉反算板面与配置高度的最大差
   max_age_s: 0.35             # 粗调和精定位都只接收新图像
   coarse_timeout_s: 12        # 等待见码及水平粗调的总时限

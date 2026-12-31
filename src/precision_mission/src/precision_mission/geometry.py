@@ -5,6 +5,14 @@ import math
 import numpy as np
 
 
+def body_xy(pad, yaw_deg, offset_flu):
+    """Map XY placing a fixed body point over a pad on level ground."""
+    dx, dy = offset_flu[:2]
+    theta = math.radians(yaw_deg)
+    return (pad[0] - dx*math.cos(theta) + dy*math.sin(theta),
+            pad[1] - dx*math.sin(theta) - dy*math.cos(theta))
+
+
 def rpy_deg(angles):
     r, p, y = np.radians(angles)
     sr, sp, sy = np.sin((r, p, y))

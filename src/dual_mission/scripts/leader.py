@@ -10,9 +10,9 @@ from dual_mission.sitl import session
 
 def main():
     rospy.init_node("leader")
-    run, cfg, routes, _, _ = session()
+    run, cfg, routes, landing, _ = session()
     pub = rospy.Publisher("/dual/step", Step, queue_size=1, tcp_nodelay=True)
-    return coordinate(run, cfg, routes, pub)
+    return coordinate(run, cfg, routes, pub, landing_radius=landing["max_radius_m"])
 
 
 if __name__ == "__main__":

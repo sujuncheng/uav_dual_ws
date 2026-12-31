@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Generate two stock PX4 downward-looking aircraft, isolated ports and two textured pads."""
+"""Generate two stock PX4 downward-looking aircraft, isolated ports and four textured pads."""
 import argparse
 from copy import deepcopy
 import math
@@ -215,24 +215,21 @@ def prepare(run, models, sources, precision, missing="", start_mode="config"):
     world.remove(zone)
     for index, name in enumerate(NAMES):
         route = routes[name]
-        validate_mount(models, name, route.vehicle["camera"], route.inbound[-1][2] - landing["pad_z_m"])
+        for z in {route.inbound[-1][2], route.target[2]}:
+            validate_mount(models, name, route.vehicle["camera"], z - landing["pad_z_m"])
         fields(sim[name], "pad_xy_m pad_yaw_deg", name)
         offset = vector(sim[name]["pad_xy_m"], "pad_xy_m", 2, 10)
         yaw = number(sim[name]["pad_yaw_deg"], "pad_yaw_deg", -360, 360)
         if math.hypot(*offset) >= landing["max_radius_m"] or landing["pad_z_m"] != 0.:
             raise ValueError("Board outside the home acquisition area or nonzero field height")
-        if name != missing:
+        # The target is the nominal outlet/board centre, not the offset airframe waypoint.
+        for key, xy, heading in (("home", offset, yaw), ("target", route.target, route.target[3])):
+            if missing == (name if key == "home" else name+"_target"):
+                continue
             p = deepcopy(pad)
-            p.find("name").text = name + "_home"
-            p.find("pose").text = numbers([*route.field(offset), .004, 0, 0, math.radians(yaw)])
+            p.find("name").text = name + "_" + key
+            p.find("pose").text = numbers([*route.field(xy), .004, 0, 0, math.radians(heading)])
             world.append(p)
-        drop = deepcopy(zone)
-        drop.set("name", name + "_target")
-        drop.find("pose").text = numbers([*route.field(route.target), 0, 0, 0, 0])
-        for visual in ("orange_ring", "spot"):
-            for tag in ("ambient", "diffuse"):
-                drop.find("link/visual[@name='%s']/material/%s" % (visual, tag)).text = COLORS[name]
-        world.append(drop)
         world.append(route_paint(name, route))
         world.append(aircraft(run, models, name, index, route))
         # The vision node resolves this relative to its archived vehicle file.
@@ -240,7 +237,7 @@ def prepare(run, models, sources, precision, missing="", start_mode="config"):
         vehicle["camera"]["calibration_file"] = "config/sim_camera.yaml"
         (run / (name + ".yaml")).write_text(yaml.safe_dump(vehicle))
     write(scene, run / "dual.world")
-    print("[field] 2 PX4 instances, 2 cameras, home pads:", 1 if missing else 2)
+    print("[field] 2 PX4 instances, 2 cameras, landing pads:", len(world.findall("include[name]")))
 
 
 if __name__ == "__main__":
@@ -249,7 +246,7 @@ if __name__ == "__main__":
         parser.add_argument(arg, type=Path)
     for arg in ("mission", "simulation"):
         parser.add_argument(arg, type=lambda value: Path(value) if value else None)
-    parser.add_argument("--missing", choices=("", *NAMES), default="")
+    parser.add_argument("--missing", choices=("", *NAMES, *(n+"_target" for n in NAMES)), default="")
     parser.add_argument("--start-mode", choices=("config", "auto-start", "wait-start"), default="config")
     args = parser.parse_args()
     packages = rospkg.RosPack()

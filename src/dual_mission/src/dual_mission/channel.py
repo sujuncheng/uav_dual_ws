@@ -69,6 +69,8 @@ class Channel:
             report.leader_stamp = self.inbox[1].header.stamp
         if self.stage == "PREPARE":
             report.delivery_xy_m = self.delivery
+        elif self.stage == "ACQUIRE_TARGET" and ready:
+            report.delivery_xy_m = io.delivery_fix.departure[:2]
         if self.stage.startswith("SYNC_"):
             report.arm_at = self.scheduled
         report.header.stamp = rospy.Time.now()

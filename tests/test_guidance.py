@@ -61,6 +61,7 @@ class TestGuidance(unittest.TestCase):
     def setUp(self):
         vehicle = load_vehicle(CFG / "sim.yaml", "sim")
         self.params = load_precision(CFG / "precision.yaml", vehicle)["landing"]
+        self.vehicle = vehicle
         self.guide = LandingGuide(self.params, vehicle, [0., 0., 1., 0.])
         self.t = 5.
 
@@ -203,6 +204,36 @@ class TestGuidance(unittest.TestCase):
             c = self.command(yaw=-175.)
         self.assertEqual(c.phase, "DESCEND")
         self.assertIsNone(c.reference[3])
+
+    def test_outlet_uses_print_heading_plus_offset_for_alignment_and_handoff(self):
+        self.params["yaw_offset_deg"] = 15.
+        self.guide = LandingGuide(self.params, self.vehicle, [0., 0., 1., 0.], offset_flu=(.12, .05, -.08))
+        for _ in range(self.params["min_frames"]):
+            self.assertTrue(self.feed((.02, -.03), yaw=75.))
+        cmd = self.command()
+        for _ in range(300):
+            x, y, z, yaw = cmd.reference
+            cmd = self.command(x, y, z, yaw=90. if yaw is None else yaw)
+            if cmd.phase == "HANDOFF":
+                break
+        self.assertEqual(cmd.phase, "HANDOFF")
+        np.testing.assert_allclose(self.guide.target, [.02, -.03, 0.], atol=1e-6)
+        np.testing.assert_allclose(cmd.reference[:3], [.07, -.15, .40], atol=1e-6)
+        self.assertTrue(self.guide.handoff_valid(pose(self.t, [.07, -.15, .4], 90.), .0))
+        self.assertFalse(self.guide.handoff_valid(pose(self.t, [.02, -.03, .4], 90.), .0))
+
+    def test_delivery_with_heading_disabled_uses_the_held_heading(self):
+        self.params["align_yaw"] = False
+        self.guide = LandingGuide(self.params, self.vehicle, [0., 0., 1., 0.], offset_flu=(.12, .05))
+        self.lock()
+        self.command(yaw=-90.)
+        np.testing.assert_allclose(self.guide.aim_xy, [-.05, .12], atol=1e-6)
+
+    def test_compensation_cannot_move_aim_outside_landing_area(self):
+        self.guide = LandingGuide(self.params, self.vehicle, [0., 0., 1., 0.], offset_flu=(-.5, 0.))
+        self.lock((.28, 0.))
+        with self.assertRaisesRegex(ValueError, "Compensated landing point"):
+            self.command()
 
     def test_yaw_disabled_and_no_progress_with_stale_telemetry(self):
         self.params["align_yaw"] = False

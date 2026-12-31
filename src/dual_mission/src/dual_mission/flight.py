@@ -1,11 +1,11 @@
-"""Waypoint, confirmed delivery and visual return shared across platforms."""
+"""Two visual landings with one confirmed ground delivery, shared across platforms."""
 import time
 
 import numpy as np
 import rospy
 from precision_mission.link import StopMission, now, rpc
 from precision_mission.mission import PrecisionFlight
-from .aircraft import samples_after_lock
+from .aircraft import DeliveryFix, samples_after_lock
 
 
 class RoundTrip(PrecisionFlight):
@@ -37,7 +37,11 @@ class RoundTrip(PrecisionFlight):
         return ready
 
     def waypoints(self, returning):
-        route = self.plan.inbound if returning else self.plan.outbound
+        route = self.plan.outbound
+        if returning:
+            if self.link.delivery_fix is None:
+                raise StopMission("Missing visual return departure")
+            route = (self.link.delivery_fix.departure, *self.plan.inbound[1:])
         for i, point in enumerate(route):
             label = ("BACK_%d" % (len(route)-i)) if returning else "OUT_%d" % (i+1)
             self.go(point, label, previous_ready=self.at_waypoint)
@@ -46,37 +50,28 @@ class RoundTrip(PrecisionFlight):
             self.transit_ready = False
             self.sync.wait(label, self.at_waypoint)
 
-    def land_request(self, guide=None):
+    def land_request(self, guide, *, target=False):
         io = self.link
-
-        def maintain():
-            # A slow ROS lookup must not starve either the goal heartbeat or POSE_REF.
-            return self.at_waypoint() if guide is None else self.tracking_step(guide)
 
         def valid():
             self.sync.guard()
-            if guide is None:
-                if not self.at_waypoint():
-                    return False
-            else:
-                self.check_deadline()
-                pose, speed = io.check(("POSE_REF",))
-                if not (io.ref_owned and io.navigation_fresh() and io.last_reference and
-                        time.monotonic()-io.last_reference[1] < .12 and guide.handoff_valid(pose, speed)):
-                    return False
-            return True
+            self.check_deadline()
+            pose, speed = io.check(("POSE_REF",))
+            return (io.ref_owned and io.navigation_fresh() and io.last_reference and
+                    time.monotonic()-io.last_reference[1] < .12 and guide.handoff_valid(pose, speed))
 
         def dispatched():
             self.land_time = now()
             self.locked_at = None
             self.requested_land = True
 
-        rpc("land", allowed=valid, maintain=maintain, pending=self.sync.guard, on_dispatch=dispatched)
-        if guide is not None:
-            io.end_approach()
+        # A slow ROS lookup must not starve the final POSE_REF stream.
+        rpc("land", allowed=valid, maintain=lambda: self.tracking_step(guide),
+            pending=self.sync.guard, on_dispatch=dispatched)
+        io.end_approach()
         io.goal = None
         io.enable.publish(False)
-        io.phase("LAND_TARGET" if guide is None else "LAND_HOME")
+        io.phase("LAND_TARGET" if target else "LAND_HOME")
 
     def touchdown(self, target):
         io = self.link
@@ -90,7 +85,7 @@ class RoundTrip(PrecisionFlight):
                               "z=%.4fm speed=%.4fm/s" %
                               (io.state, fcu.armed, detail, self.locked_at, pose.xyz[2], speed))
         if io.state != "LANDED":
-            if self.locked_at is not None or io.state not in ("POSE_CTRL" if target else "POSE_REF", "LANDING"):
+            if self.locked_at is not None or io.state not in ("POSE_REF", "LANDING"):
                 raise StopMission("Unconfirmed touchdown: " + str(io.state))
             return False
 
@@ -123,10 +118,31 @@ class RoundTrip(PrecisionFlight):
         io.phase("TARGET_LOCKED" if target else "HOME_LOCKED")
         return True
 
+    def visual_land(self, *, target):
+        io = self.link
+        stage = "ACQUIRE_TARGET" if target else "ACQUIRE"
+        point = self.plan.target if target else self.plan.inbound[-1]
+        offset = io.servo["position_flu_m"] if target else (0., 0.)
+        guide = self.acquire(point, phase=stage, offset_flu=offset)
+        if target:
+            # Retain the route's cruise height and heading, but ascend over the corrected XY.
+            departure = (*guide.aim_xy, *point[2:])
+            io.check_position(departure[:3])
+            io.delivery_fix = DeliveryFix(tuple(guide.target[:2]), departure)
+            rospy.loginfo("Delivery pad XY=(%.3f, %.3f), airframe XY=(%.3f, %.3f), yaw %.2f deg",
+                          *io.delivery_fix.pad_xy, *guide.aim_xy, guide.yaw_goal)
+        else:
+            self.pad = guide.target.copy()
+
+        # Keep this acquisition's hold alive until both pilots have a fresh lock.
+        self.sync.wait(stage, lambda: self.hold_for_peer(guide))
+        self.track(guide)
+        self.land_request(guide, target=target)
+        self.sync.wait("LAND_TARGET" if target else "VISUAL_LAND", lambda: self.touchdown(target))
+
     def deliver(self):
         io = self.link
-        self.land_request()
-        self.sync.wait("LAND_TARGET", lambda: self.touchdown(True))
+        self.visual_land(target=True)
 
         def safe():
             if not self.landed:
@@ -146,14 +162,7 @@ class RoundTrip(PrecisionFlight):
 
     def home(self):
         io = self.link
-        guide = self.acquire(self.plan.inbound[-1])
-
-        # Both vehicles hold their own corrected XY until the joint release.
-        self.sync.wait("ACQUIRE", lambda: self.hold_for_peer(guide))
-        self.track(guide)
-        self.pad = guide.target.copy()
-        self.land_request(guide)
-        self.sync.wait("VISUAL_LAND", lambda: self.touchdown(False))
+        self.visual_land(target=False)
         io.phase("COMPLETE")
         end = time.monotonic()+.7
         while time.monotonic() < end and not rospy.is_shutdown():

@@ -1,5 +1,5 @@
 # 双机仿真在此调整 board、相机 fps 和标定文件（相对本文件）。两机共用同一款下视相机。
-# 两机的安装位置和舵机分别在 mission.yaml 中设置，板心和方向在 simulation.yaml 中设置。
+# 两机的安装位置和舵机分别在 mission.yaml 中设置，投放板按 target 布置，起点板在 simulation.yaml 中设置。
 # 下方同类字段仅为独立视觉测试提供完整的机体样例，双机运行时会替换。
 environment: sim
 board:
@@ -25,6 +25,6 @@ servo:  # 双机仿真使用 mission.yaml 中各机的 servo
   ack_timeout_s: 1.0
   port: simulated
   baud: 57600
-simulation:  # 双机仿真使用 simulation.yaml 中各机的码板位姿
+simulation:  # 双机仿真使用 simulation.yaml 中各机的起点码板位姿
   pad_xy_m: [0.22, -0.14]    # 独立于航点，故意与最后一点错开
   pad_yaw_deg: 24

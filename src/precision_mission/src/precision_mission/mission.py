@@ -76,11 +76,11 @@ class PrecisionFlight:
             pose, _ = io.check(("HOVER", "POSE_REF"))
         return hold
 
-    def acquire(self, waypoint):
+    def acquire(self, waypoint, *, phase="ACQUIRE", offset_flu=(0., 0.)):
         io, cfg = self.link, self.landing
-        guide = LandingGuide(cfg, self.vehicle, waypoint, max_lead=io.max_lead)
+        guide = LandingGuide(cfg, self.vehicle, waypoint, max_lead=io.max_lead, offset_flu=offset_flu)
         io.begin_approach(cfg)
-        io.phase("ACQUIRE")
+        io.phase(phase)
         self.approach_deadline = time.monotonic() + cfg["coarse_timeout_s"]
         hold = self.begin_hold(guide)
         io.phase(hold.phase)
@@ -106,8 +106,8 @@ class PrecisionFlight:
                     sampling_started = True
                 if guide.locked:
                     io.check_approach()
-                    io.check_position((*guide.target[:2], guide.target[2]+cfg["handoff_height_m"]))
                     guide.start_reference(pose, hold.reference)
+                    io.check_position((*guide.aim_xy, guide.target[2]+cfg["handoff_height_m"]))
                     self.approach_deadline = time.monotonic() + cfg["tracking_timeout_s"]
                     io.publish_pad(frames[-1].header.stamp, guide.target)
                     rospy.loginfo("Fixed pad map XYZ=(%.3f, %.3f, %.3f), yaw %.2f deg, "

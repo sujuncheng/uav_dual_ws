@@ -8,7 +8,7 @@ from mavros_msgs.msg import State, ExtendedState, SysStatus
 from rospy import Time
 from precision_mission.link import StopMission
 
-from dual_mission.aircraft import Aircraft, samples_after_lock
+from dual_mission.aircraft import Aircraft, DeliveryFix, samples_after_lock
 from dual_mission.channel import Channel
 from dual_mission.msg import Step
 
@@ -79,13 +79,17 @@ class TestGround(unittest.TestCase):
     def test_ground_delivery_requires_rotated_outlet_and_no_motion(self):
         io = Aircraft.__new__(Aircraft)
         io.sync, io.ground_fault = Mock(), None
-        io.cfg, io.route = {"ground_xy_m": .05}, SimpleNamespace(target=(2., 1., 1.2, 90))
+        io.cfg, io.route = {"ground_xy_m": .05}, SimpleNamespace(target=(1.80, 1., 1.2, 0))
+        io.delivery_fix = None
         io.servo = {"position_flu_m": [.11, .04, -.09]}
         io.fcu_state = Mock(return_value=State(connected=True, armed=False))
         io.on_ground = Mock(return_value=True)
         pose = SimpleNamespace(xyz=np.array([2.04, .89, .02]),
                                rotation=np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]]))
         io.telemetry = Mock(return_value=(pose, .0))
+        with self.assertRaisesRegex(StopMission, "Missing visual"):
+            io.ground_check(True)
+        io.delivery_fix = DeliveryFix((2., 1.), (2.04, .89, 1.2, 0.))
         self.assertTrue(io.ground_check(True))
         io.telemetry.return_value = pose, .3
         with self.assertRaisesRegex(StopMission, "motion"):

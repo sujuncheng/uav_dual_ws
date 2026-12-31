@@ -12,9 +12,10 @@ check="$5"
 mission="$6"
 sim="$7"
 fault="${DUAL_SIM_FAULT:-none}"
-case "$fault" in none|no_pad|no_ack|link_loss|no_sync|ref_loss|no_health) ;; *) echo "未知测试故障" >&2; exit 2 ;; esac
+case "$fault" in none|no_pad|no_target_pad|no_ack|link_loss|no_sync|ref_loss|no_health) ;; *) echo "未知测试故障" >&2; exit 2 ;; esac
 missing=""
 if [[ "$fault" == no_pad ]]; then missing=uav2; fi
+if [[ "$fault" == no_target_pad ]]; then missing=uav2_target; fi
 px4="${PX4_ROOT:-$HOME/PX4-Autopilot}"
 # shellcheck disable=SC1091
 source devel/setup.bash

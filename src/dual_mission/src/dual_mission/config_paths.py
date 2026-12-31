@@ -119,7 +119,7 @@ def physical_mission(source):
     mission["startup_timeout_s"] = 180
     mission["manual_takeoff"] = MANUAL_TAKEOFF.copy()
     return ("# 实机示例航线。核实两机原点、轴向、航线和投放口位置后再审核。\n"
-            "# 航点为 [x, y, z, yaw_deg]，单位为米和度。target 的 XY 是投放口落点。\n"
+            "# 航点为 [x, y, z, yaw_deg]，单位为米和度。target 的 XY 是投放码板预期中心。起点和投放点使用同规格码板。\n"
             "# 首点在本机原点正上方。两机航点数量相同，返航由任务程序自动倒序。\n"
             + "# 首次起飞由飞手确认。双机投放并闭合后将自动解锁，升至各自 target 的 Z 高度。\n"
             + "# manual_takeoff 仅用于 MANUAL_OUT，限制水平偏移、起飞过渡的最高 map Z 和三轴合速度。\n"

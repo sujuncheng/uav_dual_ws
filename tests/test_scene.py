@@ -59,11 +59,17 @@ class TestField(unittest.TestCase):
             run = Path(tmp)
             prepare(run, MODELS, sim_templates(CTRL), PRECISION)
             world = ET.parse(run/"dual.world").find("world")
-            self.assertEqual(len(world.findall("include[name]")), 2)
+            self.assertEqual(len(world.findall("include[name]")), 4)
+            mission = read(run/"mission.yaml")
             for index in range(2):
                 name = "uav%d" % (index+1)
                 self.assertIsNotNone(world.find("include[name='%s_home']" % name))
-                self.assertIsNotNone(world.find("model[@name='%s_target']" % name))
+                target = world.find("include[name='%s_target']" % name)
+                self.assertEqual(target.findtext("uri"), "model://precision_landing_pad")
+                xy = [v+o for v, o in zip(mission[name]["target"], mission[name]["origin_xy_m"])]
+                pose = list(map(float, target.findtext("pose").split()))
+                self.assertEqual(pose[:2], xy)
+                self.assertAlmostEqual(pose[-1], math.radians(mission[name]["target"][3]))
                 model = world.find("model[@name='%s']" % name)
                 for kind in ("depth_camera", "iris"):
                     self.assertIsNotNone(model.find("include[uri='model://%s_%s']" % (kind, name)))

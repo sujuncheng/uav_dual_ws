@@ -173,7 +173,7 @@ def component(args, site, name):
             return fly_physical(name, run, site)
         pub = rospy.Publisher("/dual/step", Step, queue_size=1, tcp_nodelay=True)
         with share_publisher(site, pub):
-            return coordinate(run, site.cfg, site.routes, pub)
+            return coordinate(run, site.cfg, site.routes, pub, landing_radius=site.landing["max_radius_m"])
 
 
 if __name__ == "__main__":
