@@ -251,7 +251,14 @@ landing:
 - 假设两处支撑脚到定位参考点的竖直距离相同，投放落稳时的**机体** Z 应为两板高度之差，本例为 −0.25 m。程序以此检查落稳、投放和返航换控。自动起飞的首个航点仍使用原 `target[2]`，无需扣减高差。核对机体落稳和移交位置都在各机围栏内。
 - 运行 `bash start_physical.sh --validate` 查看两个板面和投放落稳时的预计机体 Z，并比对两机的 `profile`。若在非机载电脑离线核对，指定 `--local uav1` 或 `--local uav2`。Gazebo 默认平地场景使用独立的 `config/local/precision.yaml`，两处板面保持 0。
 
-`max_radius_m` 分别以本机 `target` 的 XY 和起点为圆心。对应的两块投放板预期中心之间、两个起点之间的场地距离都至少为 `min_separation_m + 2 × max_radius_m`。校正后的机体目标也要在本机降落区内。两机锁定投放点后，协调节点还会用校正后的机体 XY 复核首段返航的间距。
+起点间距取两机 `origin_xy_m` 的水平距离。投放点间距先把每架机的 `origin_xy_m` 与各自的 `target` XY 相加，再计算两点间的水平距离。
+
+| 飞行模式 | 起点最小间距 | 投放点最小间距 |
+|---|---|---|
+| 单程 `return_after_delivery: false` | `min_separation_m` | `min_separation_m + 2 × max_radius_m` |
+| 返航 `return_after_delivery: true` 或省略 | `min_separation_m + 2 × max_radius_m` | `min_separation_m + 2 × max_radius_m` |
+
+每个视觉降落点都要给两架飞机分别留出 `max_radius_m` 的校位范围。单程不在起点视觉降落。两种模式都会检查各航段和飞行中的实际间距，锁定投放板后还会用校正后的机体 XY 复核末段。用 `bash start_physical.sh --validate` 离线查看不满足条件的区域、配置间距和要求值。
 
 在场地 `precision.yaml` 的 `landing` 中设置以下参数。新建档案使用[当前模板](../src/precision_bringup/config/precision.yaml)。已部署档案请保留现场实测值，两机同步修改后重新校验摘要。
 

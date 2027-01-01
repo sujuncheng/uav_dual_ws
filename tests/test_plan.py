@@ -133,6 +133,24 @@ class TestRoute(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "landing areas"):
             plan(cfg)
 
+    def test_one_way_start_needs_takeoff_clearance_but_no_visual_reserve(self):
+        cfg = load_yaml(MISSION)
+        for name, sign in (("uav1", 1), ("uav2", -1)):
+            cfg[name]["origin_xy_m"] = [0., sign*.75]
+            cfg[name]["waypoints"] = [[0., 0., 1.3, 0.]]
+            cfg[name]["target"] = [2., sign*1., 1.3, 0.]
+        with self.assertRaisesRegex(ValueError, "返航起点.*1.500 m < 2.900 m"):
+            plan(cfg)
+        cfg["return_after_delivery"] = False
+        plan(cfg)
+        cfg["uav2"]["origin_xy_m"][1] = -.74
+        with self.assertRaisesRegex(ValueError, "单程起点.*1.490 m < 1.500 m"):
+            plan(cfg)
+        cfg["uav2"]["origin_xy_m"][1] = -.75
+        cfg["uav2"]["target"][1] = 0.
+        with self.assertRaisesRegex(ValueError, "投放点.*2.500 m < 2.900 m"):
+            plan(cfg)
+
     def test_target_approach_is_checked_in_its_own_map_area(self):
         cfg = load_yaml(MISSION)
         cfg["uav1"]["target"][0] = 9.7

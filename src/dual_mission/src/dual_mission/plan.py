@@ -110,15 +110,29 @@ def check_delivery(routes, endpoints, minimum, *, visual_radius=None):
         raise ValueError("Unsafe horizontal separation at delivery leg")
 
 
-def check_separation(routes, radius, minimum, *, defer_delivery=False):
+def check_separation(routes, radius, minimum, *, return_after_delivery=True, defer_delivery=False):
     a, b = (routes[n] for n in NAMES)
     count = len(a.outbound)
     if count != len(b.outbound):
         raise ValueError("Both pilots need the same number of waypoint barriers")
-    if distance(a.origin, b.origin) < minimum + 2*radius:
-        raise ValueError("Insufficient separation between visual landing areas")
-    if distance(a.field(a.target), b.field(b.target)) < minimum + 2*radius:
-        raise ValueError("Insufficient separation between target visual landing areas")
+    # Only a visual landing can move each aircraft by the full correction radius.
+    # A one-way mission still needs separation at takeoff, even with no transit points.
+    home = distance(a.origin, b.origin)
+    target = distance(a.field(a.target), b.field(b.target))
+    visual_min = minimum + 2*radius
+    problems = []
+    if return_after_delivery and home < visual_min:
+        problems.append("Insufficient separation between visual landing areas (返航起点) "
+                        f"origin_xy_m 间距 {home:.3f} m < {visual_min:.3f} m，return_after_delivery=true")
+    elif not return_after_delivery and home < minimum:
+        problems.append("Insufficient separation at takeoff (单程起点) "
+                        f"origin_xy_m 间距 {home:.3f} m < {minimum:.3f} m，return_after_delivery=false")
+    if target < visual_min:
+        problems.append("Insufficient separation between target visual landing areas (投放点) "
+                        f"场地坐标间距 {target:.3f} m < {visual_min:.3f} m")
+    if problems:
+        raise ValueError(" | ".join(problems) +
+                         f" (min_separation_m={minimum:.3f}, max_radius_m={radius:.3f})")
     for i in range(1, count-1):
         leg = [r.field(r.outbound[j]) for r in (a, b) for j in (i-1, i)]
         if segment_distance(*leg) < minimum:
@@ -189,13 +203,15 @@ def target_ground_z(landing):
     return landing["target_pad_z_m"] - landing["pad_z_m"]
 
 
-def check_approach(route, landing, fence):
+def check_approach(route, landing, fence, *, return_after_delivery=True):
     radius = landing["max_radius_m"]
     if distance(route.outbound[-1], route.target) > radius:
         raise ValueError("Compensated delivery waypoint outside target landing area")
     outlet = route.vehicle["servo"]["position_flu_m"]
     for label, point, offset in (("Home", route.outbound[0], None), ("Target", route.target, outlet)):
         target = label == "Target"
+        if not target and not return_after_delivery:
+            continue
         cfg = approach_settings(landing, target=target)
         height = point[2] - cfg["pad_z_m"]
         if height <= cfg["handoff_height_m"] + .08:
@@ -229,8 +245,9 @@ def load_plan(mission_file, precision, controller_file):
         landing = load_precision(root / "precision.yaml", vehicle)["landing"]
         # A board location is solely a property of the world, never sent to a pilot.
         vehicle.pop("simulation")
-        check_approach(routes[name], landing, fence)
-    check_separation(routes, landing["max_radius_m"], cfg["min_separation_m"])
+        check_approach(routes[name], landing, fence, return_after_delivery=cfg["return_after_delivery"])
+    check_separation(routes, landing["max_radius_m"], cfg["min_separation_m"],
+                     return_after_delivery=cfg["return_after_delivery"])
     return cfg, routes, landing
 
 

@@ -120,6 +120,18 @@ class TestSite(unittest.TestCase):
                 load_site(self.folder, "uav2")
             path.write_bytes(saved)
 
+    def test_one_way_site_skips_only_the_home_landing_area(self):
+        self.change("mission.yaml", "uav1.origin_xy_m", [0., 1.])
+        self.change("mission.yaml", "uav2.origin_xy_m", [0., -1.])
+        with self.assertRaisesRegex(ValueError, "返航起点.*2.000 m < 2.900 m"):
+            load_site(self.folder, "uav1")
+        self.change("mission.yaml", "return_after_delivery", False)
+        for name in (None, "uav1", "uav2"):
+            load_site(self.folder, name)
+        self.change("mission.yaml", "uav2.target", [2.4, .4, 1.3, 0.])
+        with self.assertRaisesRegex(ValueError, "投放点.*2.000 m < 2.900 m"):
+            load_site(self.folder, "uav2")
+
     def test_delivery_is_checked_after_compensation_including_split_flight(self):
         # Nominal endpoints are well separated. The measured outlets bring the last legs together.
         points = read(self.folder/"mission.yaml")["uav1"]["waypoints"]

@@ -137,10 +137,10 @@ def load_site(path, local_name=None):
         if abs(landing["pad_z_m"]) > .30:
             raise ValueError("Home pad_z_m must be within 0.30 m of the takeoff map origin")
         if not peer:
-            check_approach(routes[name], landing, fence)
+            check_approach(routes[name], landing, fence, return_after_delivery=cfg["return_after_delivery"])
     # The leader verifies the final segment with the peer's compensated XY during CHECK and PREPARE.
     check_separation(routes, landing["max_radius_m"], cfg["min_separation_m"],
-                     defer_delivery=local_name is not None)
+                     return_after_delivery=cfg["return_after_delivery"], defer_delivery=local_name is not None)
     return Site(folder, team, cfg, routes, controls, connections, hardware_ids, landing,
                 # Old binaries apply different transit limits even with identical legacy YAML.
                 _digest(folder, site_templates(), protocol=b"dual-round-trip-v6\0"))
