@@ -27,6 +27,34 @@ def plan(cfg=None):
 
 
 class TestRoute(unittest.TestCase):
+    def test_optional_return_and_legacy_default(self):
+        cfg = load_yaml(MISSION)
+        self.assertIs(cfg.pop("return_after_delivery"), True)
+        self.assertIs(plan(cfg)[0]["return_after_delivery"], True)
+        cfg["return_after_delivery"] = False
+        settings, routes, _ = plan(cfg)
+        for route in routes.values():
+            steps = stages(route, return_after_delivery=settings["return_after_delivery"])
+            self.assertEqual(steps[-5:], ["ACQUIRE_TARGET", "LAND_TARGET", "RELEASE", "CLOSE", "COMPLETE"])
+            self.assertNotIn("RESTART", steps)
+        for value in ("false", 0, None):
+            with self.assertRaisesRegex(ValueError, "return_after_delivery"):
+                plan(dict(cfg, return_after_delivery=value))
+
+    def test_sim_arrival_defaults_and_explicit_tuning(self):
+        cfg = load_yaml(MISSION)
+        limits = cfg.pop("waypoint_arrival")
+        for kind in ("takeoff", "transit", "transit_hold", "approach"):
+            self.assertEqual(limits[kind], dict(distance_m=.09, speed_mps=.10))
+        self.assertEqual(plan(cfg)[0]["waypoint_arrival"], limits)
+        cfg["waypoint_arrival"] = dict(transit=dict(distance_m=.14), transit_hold=dict(distance_m=.18))
+        tuned = plan(cfg)[0]["waypoint_arrival"]
+        self.assertEqual(tuned["transit"], dict(distance_m=.14, speed_mps=.10))
+        self.assertEqual(tuned["transit_hold"], dict(distance_m=.18, speed_mps=.10))
+        self.assertEqual(tuned["approach"], limits["approach"])
+        del cfg["waypoint_arrival"]["transit_hold"]
+        self.assertEqual(plan(cfg)[0]["waypoint_arrival"]["transit_hold"], tuned["transit"])
+
     def test_vertical_then_exact_reverse(self):
         _, routes, _ = plan()
         for route in routes.values():

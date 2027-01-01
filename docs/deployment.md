@@ -7,7 +7,7 @@ cd ~/uav_dual_ws
 bash start_physical.sh
 ```
 
-默认读取 `config/local/physical`。换场地时可以执行 `bash start_physical.sh config/local/site_b`。程序自动确定机号和本机 ROS 地址，启动定位、飞控通信、控制器、相机和舵机桥，检查两机通信，并分配本轮任务编号。1 号机同时承担协调任务。**首次起飞由飞手确认。目标点投放并闭合后，两机将自动解锁起飞，无需二次操作。** 请全程保持投放区无人，锁桨投放期间也不要靠近。新建档案默认拒绝启动正式任务。升级不改动本地 YAML，两台机载电脑须同时更新并重新验收。旧版手动返航节点与新版无法配对。
+默认读取 `config/local/physical`。换场地时可以执行 `bash start_physical.sh config/local/site_b`。程序自动确定机号和本机 ROS 地址，启动定位、飞控通信、控制器、相机和舵机桥，检查两机通信，并分配本轮任务编号。1 号机同时承担协调任务。**首次起飞由飞手确认。默认投放闭合后自动解锁返航，单程模式会在目标点结束。** 请全程保持投放区无人，锁桨投放期间也不要靠近。新建档案默认拒绝启动正式任务。升级不改动本地 YAML，两台机载电脑须同时更新并重新验收。旧版手动返航节点与新版无法配对。
 
 ## 1. 每台电脑只构建两个工作空间
 
@@ -183,7 +183,7 @@ python3 src/precision_vision/scripts/detect_image.py /path/to/raw.png \
 | 场地目录中的文件 | 配置内容 |
 |---|---|
 | `team.yaml` | 每架机各有 `ip`、`base_vehicle` 两个字段 |
-| `mission.yaml` | `physical_verified`、可选的 `manual_takeoff`、两机各自原点、去程航点、投放口目标、最小间距、地面等待和超时。由此自动生成倒序返航。初始化示例的准备时限为 180 秒 |
+| `mission.yaml` | `physical_verified`、`manual_takeoff`、`waypoint_arrival`、两机各自原点、去程航点、投放口目标、最小间距、地面等待和超时。由此自动生成倒序返航。初始化示例的准备时限为 180 秒 |
 | `precision.yaml` | 等高粗调速度、进入精定位的距离、悬停采样帧数与时间窗、飞控位姿配对容差、离群判据、校位和移交高度、速度阈值。保留 `drop.enabled: true` 以使用带回执的投放机构。兼容旧档案中的单机字段，航点和投放只按双机任务执行 |
 | `uav1/vehicle.yaml`、`uav2/vehicle.yaml` | 各机投放点与起点共用的 `board` 实测尺寸与识别阈值 |
 
@@ -201,6 +201,38 @@ manual_takeoff:
 ```
 
 这些值只限制 `MANUAL_OUT` 期间的实测状态，不会改变飞行速度、目标高度、投放半径、双机间距或解锁前的地面检查。首个航点仍须在本机原点正上方。
+
+### 投放后是否返航
+
+在两台机载电脑的 `config/local/physical/mission.yaml` 顶层填写同一设置，与 `hold_s` 同级。启动时核对 `return_after_delivery` 和 `profile`。仿真使用 `config/local/mission.yaml` 中的同名参数。
+
+```yaml
+return_after_delivery: false   # 单程，在目标点投放闭合后结束
+```
+
+- `false` 时，两机仍须完成目标点视觉降落、锁桨、投放和闭合。收到两机闭合确认后，协调节点从 `CLOSE` 进入 `COMPLETE`，不等 `relaunch_delay_s`，不换控制器，不再次解锁。再次执行新任务前需按场地档案恢复起飞位置和定位原点。
+- `true` 或未填写时，保留自动解锁和原路返航。请使用不加引号的布尔值。
+
+### 航点到达条件
+
+两台机载电脑都需更新并编译。实机读取 `config/local/physical/mission.yaml` 顶层的 `waypoint_arrival`，与 `hold_s` 同级。旧档案缺项时自动使用以下实机默认值，更新代码不会覆盖本地参数。只想调中途点时，改 `transit` 和 `transit_hold` 即可。两机使用相同的场地文件，分别运行 `bash start_physical.sh --validate` 核对 `profile` 和生效值。
+
+```yaml
+waypoint_arrival:
+  takeoff:      {distance_m: 0.09, speed_mps: 0.10}  # 去、返程各自的垂直起飞首点
+  transit:      {distance_m: 0.15, speed_mps: 0.12}  # 中途首次到位
+  transit_hold: {distance_m: 0.20, speed_mps: 0.15}  # 中途已到位，等待对机
+  approach:     {distance_m: 0.09, speed_mps: 0.10}  # 投放点或起点进入视觉前的末点
+```
+
+以每程四个点为例，`OUT_1` 和 `BACK_4` 使用 `takeoff`，`OUT_4` 和 `BACK_1` 使用 `approach`，其余都是中途点。距离是 XYZ 三维误差，速度是三轴合速度，各允许 0.01 至 0.50，单位分别为 m 和 m/s。两项都要达标。
+
+`transit_hold` 两项均须大于或等于 `transit` 对应值。省略某项时，程序取该项等待默认值和首次到位上限中的较大值。任一项超出等待范围、底座撤回到达确认或切换航点，都会清除中途到位状态。
+
+排查超时时先看两台机的 `[waypoint]` 日志。
+
+- `base_stable=False` 表示底座尚未确认本次目标稳定，或已撤回确认。检查各机 Base 档案 `control.yaml` 的 `threshold_distance`、`settle_speed`、`yaw_threshold_deg` 和 `hold_time`。即使 Dual 等待时允许 0.15 m/s，底座配置为 0.12 m/s 时仍需满足底座条件。
+- `base_stable=True` 时，`distance` 和 `speed` 分别打印实测值和当前阶段上限。两机必须同时保持就绪满 `hold_s` 才能前进。中途点参数不影响视觉采样、校位、降落或投放判定。
 
 ### 投放点与起点的静态码板
 
@@ -269,8 +301,8 @@ bash start_physical.sh --prepare
 
 1. 两边重复本机预检和配对。1 号机生成本轮编号，2 号机回传确认。只有正式任务能协商任务编号，诊断模式无法与正式任务配对。
 2. 各自启动本机 pilot，1 号机额外启动 leader。任务先在地面向舵机发送初始化闭合命令并核实回执。确认双方都显示 `MANUAL_OUT` 后，两位飞手分别完成解锁和 OFFBOARD。请勿手动拉升或横移。两机均确认解锁、OFFBOARD 和本阶段的新 `HOVER/ready` 后才发出 `OUT_1`。两机在各自垂直首点稳定且都收到新鲜的 `IN_AIR` 后，才放行水平航段。
-3. 每段航点都要两机稳定到位才继续。首次到位要求三维误差不超过 9 cm、合速度不超过 0.10 m/s。仅在实机中间航点已到位且底座仍确认稳定时，保持就绪的范围为 12 cm 和 0.12 m/s，越界后需重新满足首次标准。每段首末点仍按 9 cm 和 0.10 m/s 检查。两机放行后，如果底座暂时撤回到达标志，本机在航点时限内保持原目标心跳并等待重新稳定。目标被取消或控制权丢失时中止。到达目标点后进入 `ACQUIRE_TARGET`，各机用新图像完成 `COARSE → FINE_SAMPLE → PAD_LOCKED`。两机锁定后才进入 `LAND_TARGET`，按降落航向补偿投放口位置，校位、缓降并移交飞控。任一机未锁定时都不会按原航点直接降落。两机均确认落地锁桨，且各自投放口与锁定板心的水平误差满足 `ground_xy_m` 后，才打开、等待并闭合。回执缺失时不会重发。
-4. `RESTART` 阶段两机均保持锁桨。启动器收到本机 `REPLACE_CONTROLLER` 后独立核对地面、锁桨、旧控制器身份与 `LANDED` 状态，只更换本次启动的控制器。定位、MAVROS、相机与串口持续运行。两台新控制器都进入 `WAIT_OFFBOARD` 且最短投放等待已满足，才进入自动返航流程。
+3. 每段航点都要两机满足[航点到达条件](#航点到达条件)才继续。两机放行后，如果底座暂时撤回到达标志，本机在航点时限内保持原目标心跳并等待重新稳定。目标被取消或控制权丢失时中止。到达目标点后进入 `ACQUIRE_TARGET`，各机用新图像完成 `COARSE → FINE_SAMPLE → PAD_LOCKED`。两机锁定后才进入 `LAND_TARGET`，按降落航向补偿投放口位置，校位、缓降并移交飞控。任一机未锁定时都不会按原航点直接降落。两机均确认落地锁桨，且各自投放口与锁定板心的水平误差满足 `ground_xy_m` 后，才打开、等待并闭合。回执缺失时不会重发。
+4. 单程模式在第 3 步闭合确认后进入 `COMPLETE` 并退出。以下步骤仅适用于返航模式。`RESTART` 阶段两机均保持锁桨。启动器收到本机 `REPLACE_CONTROLLER` 后独立核对地面、锁桨、旧控制器身份与 `LANDED` 状态，只更换本次启动的控制器。定位、MAVROS、相机与串口持续运行。两台新控制器都进入 `WAIT_OFFBOARD` 且最短投放等待已满足，才进入自动返航流程。
 5. 两台飞控按下表完成自动交接。首个返航航点使用视觉校正和投放口补偿后的机体 XY、各自 `target[2]` 的高度及目标航向。两机均达到首点、稳定且飞控报告已在空中，才放行下一个航点。四个航点时，顺序为 `BACK_4 → BACK_3 → BACK_2 → BACK_1`。
 6. 两机回到 `BACK_1` 后进入 `ACQUIRE`，重新采样起点板心，机体参考点直接对准它。各机先切入 `POSE_REF` 并开启识别，依次显示 `COARSE`、`FINE_SAMPLE` 和 `PAD_LOCKED`。锁点后关闭识别，继续在各自校正后的位置悬停。双机都就绪后执行[最后校位和缓降](../README.md#固定码板降落)。两机确认落地锁桨及 `COMPLETE` 后，本轮进程按顺序退出。
 

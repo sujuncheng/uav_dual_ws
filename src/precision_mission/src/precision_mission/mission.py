@@ -1,4 +1,5 @@
 """One flight, one command source. No direct MAVROS setpoints or arming calls."""
+import math
 import time
 
 import rospy
@@ -43,15 +44,22 @@ class PrecisionFlight:
         io.phase(phase)
         io.send_goal(waypoint)
         sent = time.monotonic()
+        next_report = sent + 2.
         accepted = False
         while True:
-            io.check(("HOVER", "POSE_CTRL") if first and not accepted else ("POSE_CTRL",))
+            nav = io.check(("HOVER", "POSE_CTRL") if first and not accepted else ("POSE_CTRL",))
             if io.owns_pose():
                 accepted = True
             elif accepted or time.monotonic() - sent > 2.0:
                 raise StopMission("Goal acceptance missing or expired")
             if io.stable():
                 return
+            instant = time.monotonic()
+            if instant >= next_report:
+                pose, speed = nav
+                rospy.loginfo("[waypoint] %s base_stable=False distance=%.3f m speed=%.3f m/s",
+                              phase, math.dist(pose.xyz, waypoint[:3]), speed)
+                next_report = instant + 2.
             wait_tick(deadline, "Goal timed out in " + phase)
 
     def begin_hold(self, guide):

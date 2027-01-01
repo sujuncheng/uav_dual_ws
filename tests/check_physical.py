@@ -227,9 +227,10 @@ def automatic(site, run, launch, masters, fault):
                 check("servo (" not in (run/(name+"_uav_servo_serial.log")).read_text(), "Servo output in check")
                 check(not list(Path("logs").glob("physical_*/**/events.jsonl")), "Unexpected mission")
             else:
-                check(checked and output.count("仅更换本次启动的控制器") == 1, "Missing local replacement")
-                check("MANUAL_OUT" in output and "OFFBOARD_BACK" in output and "MANUAL_BACK" not in output,
-                      "Expected manual departure and automatic return")
+                returning = site.cfg["return_after_delivery"]
+                check(checked and output.count("仅更换本次启动的控制器") == int(returning), "Wrong replacement count")
+                check("MANUAL_OUT" in output and ("OFFBOARD_BACK" in output) == returning
+                      and "MANUAL_BACK" not in output, "Unexpected launch sequence")
             if expect_abort and name == {"handover-fault": "uav2", "arm-reject": "uav1"}[fault]:
                 evidence = "landed_state=2" if fault == "handover-fault" else "armed=True mode=OFFBOARD"
                 check("保留进程" in output and evidence in output, "Missing evidence for retained controller")
@@ -282,12 +283,21 @@ def verify_result(site, path, run, controllers=None):
     (run/"events.jsonl").write_bytes(path.read_bytes())
     check(events[-1]["event"] == "DONE", "No completed flight")
     begins = {e["stage"]: e["t"] for e in events if e["event"] == "BEGIN"}
-    check(begins["OFFBOARD_BACK"]-begins["RELEASE"] >= site.cfg["relaunch_delay_s"], "Early return")
+    returning = site.cfg["return_after_delivery"]
+    if returning:
+        check(begins["OFFBOARD_BACK"]-begins["RELEASE"] >= site.cfg["relaunch_delay_s"], "Early return")
+    else:
+        check(list(begins)[-5:] == ["ACQUIRE_TARGET", "LAND_TARGET", "RELEASE", "CLOSE", "COMPLETE"],
+              "Missing delivery or unexpected return")
+        for stage in ("CLOSE", "COMPLETE"):
+            check({e["vehicle"] for e in events if e["stage"] == stage and e["event"] == "READY"} == set(NAMES),
+                  "Missing paired completion")
     check(not {"ARM_OUT", "OFFBOARD_OUT", "SYNC_OUT", "MANUAL_BACK"}.intersection(begins),
           "Wrong manual/automatic launch boundary")
-    schedule, = [e["execute_at"] for e in events if e["event"] == "BEGIN" and e["stage"] == "SYNC_BACK"]
-    ready = [e for e in events if e["event"] == "READY" and e["stage"] == "ARM_BACK"]
-    check({e["vehicle"] for e in ready} == set(NAMES), "Missing armed feedback")
+    if returning:
+        schedule, = [e["execute_at"] for e in events if e["event"] == "BEGIN" and e["stage"] == "SYNC_BACK"]
+        ready = [e for e in events if e["event"] == "READY" and e["stage"] == "ARM_BACK"]
+        check({e["vehicle"] for e in ready} == set(NAMES), "Missing armed feedback")
     for name in NAMES:
         servo = (run/(name+"_uav_servo_serial.log")).read_text().splitlines()
         opened = "(0, 90, 90)" if name == "uav1" else "(90, 12, 90)"
@@ -302,12 +312,18 @@ def verify_result(site, path, run, controllers=None):
         log = fcu_log.read_text().splitlines()
         land = [tuple(map(float, s.split()[2:])) for s in log if s.startswith("land request")]
         route = site.routes[name]
-        check(len(land) == 2, "Expected two landing requests")
-        check([float(s.split()[-1]) for s in log if s.startswith("touchdown z ")] == [TARGET_REST_Z, 0.],
+        if name == "uav1":
+            for stage in (("OUT_2", "BACK_2") if returning else ("OUT_2",)):
+                offsets = [abs(float(s.split()[-1])-route.outbound[1][1]) for s in log
+                           if s.startswith("transit "+stage+" ")]
+                check(offsets and min(offsets) > .09, "Missing off-centre transit readiness at "+stage)
+        expected_z = [TARGET_REST_Z, 0.] if returning else [TARGET_REST_Z]
+        check(len(land) == len(expected_z), "Wrong landing count")
+        check([float(s.split()[-1]) for s in log if s.startswith("touchdown z ")] == expected_z,
               "Touchdowns did not use the two platform elevations")
         check("invalid free-yaw output" not in log, "Controller did not hold XYZ")
         cursor = 0
-        for i, pad in enumerate(bench_pads(name, route)):
+        for i, pad in enumerate(bench_pads(name, route)[:len(expected_z)]):
             x, y, z, yaw = land[i]
             if i == 0:
                 dx, dy = route.vehicle["servo"]["position_flu_m"][:2]
@@ -328,6 +344,11 @@ def verify_result(site, path, run, controllers=None):
             phases = [s[6:] for s in leg if s.startswith("phase ") and s[6:] in required]
             check(phases == required, "Unexpected landing sequence: "+str(phases))
         check(sum(s.startswith("mock operator ready") for s in log) == 1, "Return needed operator input")
+        if not returning:
+            check(not any(s.startswith(("mode request", "arm request", "phase REPLACE_CONTROLLER",
+                                        "phase BACK_")) for s in log), "Unexpected relaunch after delivery")
+            check(sum(s.startswith("goal ") for s in log) == len(route.outbound), "Wrong outbound goal count")
+            continue
         mode, = [s for s in log if s.startswith("mode request")]
         arm, = [s for s in log if s.startswith("arm request")]
         confirmed, = [float(s.split()[-1]) for s in log if s.startswith("arm confirmed")]
@@ -349,7 +370,8 @@ def verify_result(site, path, run, controllers=None):
                       "ARM_BACK", "ACQUIRE", "VISUAL_LAND"):
             check(any(e.get("vehicle") == name and e["stage"] == stage and e["event"] == "READY"
                       for e in events), "Skipped launch readiness")
-    print("[mock] PASS  two visual landings and two independent controllers per aircraft, one ground release each")
+    print("[mock] PASS ", "two visual landings and two controllers per aircraft" if returning else
+          "both aircraft disarmed at target, one release and close each, no replacement or rearm")
 
 
 if __name__ == "__main__":

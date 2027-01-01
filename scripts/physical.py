@@ -21,7 +21,7 @@ def parse():
             ("status", "只读检查本机 ROS 与上一轮启动器的进程归属"),
             ("cleanup", "仅在确认落地锁桨后回收本机上轮遗留底座，不启动新任务"),
             ("prepare", "启动本机平台并与对机联检，通过后退出，不启动任务"),
-            ("start", "启动本机平台与双机任务。首次手动，投放后自动解锁返航（默认）"),
+            ("start", "启动本机平台与双机任务。首次手动，投放后是否返航由 mission.yaml 决定"),
             ("leader", "分步调试用，仅在 uav1 运行协调节点")):
         modes.add_argument("--"+mode, action="store_const", const=mode, dest="mode", help=help_text)
     for mode in ("controller", "peripherals", "check", "check-pair", "pilot"):
@@ -91,7 +91,19 @@ def main():
                   (aircraft, link["fcu_url"], link["target_system_id"], route.vehicle["servo"]["port"],
                    route.vehicle["servo"]["channel"], site.control_file(aircraft)))
     print("[physical] profile=%s verified=%s" % (site.digest, site.cfg["physical_verified"]))
+    returning = site.cfg["return_after_delivery"]
+    if args.mode in ("validate", "start", "prepare") or args.pilot:
+        print("[physical] return_after_delivery=" + ("true  投放闭合后自动解锁返航" if returning else
+                                                       "false  投放闭合后在目标点结束，不再起飞"))
     if args.mode in ("validate", "start", "prepare"):
+        arrival = site.cfg["waypoint_arrival"]
+        print("[physical] Dual 三维距离和合速度 " + "  ".join(
+            "%s %.3f m / %.3f m/s" % (kind, arrival[kind]["distance_m"], arrival[kind]["speed_mps"])
+            for kind in ("takeoff", "transit", "transit_hold", "approach")))
+        for aircraft, control in site.controls.items():
+            print("[base] %s 到点配置 " % aircraft + " ".join(
+                "%s=%s" % (key, control.get(key, "默认"))
+                for key in ("threshold_distance", "settle_speed", "yaw_threshold_deg", "hold_time")))
         print("[physical] 板面 map Z 起点 %.3f m，target %.3f m，投放点落稳时预计机体 map Z %.3f m" %
               (site.landing["pad_z_m"], site.landing["target_pad_z_m"], site.target_ground_z))
     if args.expected_profile and (name is None or args.expected_profile != site.fingerprint(name)):
@@ -107,7 +119,7 @@ def main():
     if args.mode in ("status", "cleanup"):
         from dual_mission.recovery import recover
         return recover(site, name, inspect_only=args.mode == "status")
-    if args.mode == "start" or args.pilot:
+    if returning and (args.mode == "start" or args.pilot):
         print("[physical] 首次起飞由飞手确认。投放闭合并通过双机检查后会自动解锁返航，"
               "请保持投放区无人。返航首点高度 %.2f m，投放后最短等待 %.2f s。" %
               (site.routes[name].target[2], site.cfg["relaunch_delay_s"]), flush=True)

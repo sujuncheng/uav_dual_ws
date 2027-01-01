@@ -15,7 +15,7 @@ from rospy import Time
 
 from bench_profile import make_profile, read, save
 from dual_mission.barrier import Abort, Barrier
-from dual_mission.config_paths import MANUAL_TAKEOFF
+from dual_mission.config_paths import MANUAL_TAKEOFF, waypoint_arrival_defaults
 from dual_mission.manual import PhysicalAircraft, report_abort
 from dual_mission.msg import Progress
 from dual_mission.network import EXPORTS, local_master
@@ -217,6 +217,38 @@ class TestSite(unittest.TestCase):
         self.assertEqual(landing["max_sample_gap_s"], .35)
         self.assertFalse({"kp_xy", "ki_xy", "damping_xy", "loss_timeout_s"} & set(landing))
 
+    def test_arrival_defaults_for_new_and_existing_sites(self):
+        file = self.folder/"mission.yaml"
+        mission = read(file)
+        expected = waypoint_arrival_defaults(physical=True)
+        self.assertEqual(mission.pop("waypoint_arrival"), expected)
+        save(file, mission)
+        old = file.read_bytes()
+        site = load_site(self.folder, "uav1")
+        self.assertEqual(site.cfg["waypoint_arrival"], expected)
+        self.assertEqual(file.read_bytes(), old)
+        mission["waypoint_arrival"] = dict(transit=dict(distance_m=.17), approach=dict(speed_mps=.08))
+        save(file, mission)
+        local = load_site(self.folder, "uav1")
+        expected["transit"]["distance_m"] = .17
+        expected["approach"]["speed_mps"] = .08
+        self.assertEqual(local.cfg["waypoint_arrival"], expected)
+        self.assertNotEqual(local.digest, site.digest)
+        self.assertEqual(local.digest, load_site(self.folder, "uav2").digest)
+
+    def test_arrival_limits_are_validated_before_start(self):
+        file = self.folder/"mission.yaml"
+        mission = read(file)
+        for bad in (None, [], dict(middle={}), dict(takeoff=False), dict(transit=dict(speed=.11)),
+                    dict(approach=dict(distance_m=0)), dict(transit=dict(speed_mps=True)),
+                    dict(transit=dict(speed_mps=float("nan"))), dict(takeoff=dict(distance_m=.51)),
+                    dict(transit_hold=dict(distance_m=.14)), dict(transit_hold=dict(speed_mps=.11))):
+            with self.subTest(bad=bad):
+                mission["waypoint_arrival"] = bad
+                save(file, mission)
+                with self.assertRaisesRegex(ValueError, "waypoint_arrival"):
+                    load_site(self.folder, "uav1")
+
     def test_physical_takeoff_limits_and_legacy_profiles(self):
         file = self.folder/"mission.yaml"
         mission = read(file)
@@ -390,7 +422,8 @@ class TestManualHandover(unittest.TestCase):
     def test_reported_manual_out_timeline_advances_only_after_both_ready(self):
         routes = {n: Route((0., y), (2., y, 1.3, 0.), [(0., 0., 1.3, 0.)],
                            {"environment": "physical"}) for n, y in zip(NAMES, (1.2, -1.2))}
-        cfg = dict(startup_timeout_s=180., min_separation_m=1., heartbeat_timeout_s=1.5)
+        cfg = dict(startup_timeout_s=180., min_separation_m=1., heartbeat_timeout_s=1.5,
+                   return_after_delivery=True)
         gate = Barrier(cfg, routes, "run", 1798633455., 100.)
         gate.step = gate.steps.index("MANUAL_OUT")
         self.assertTrue(self.ready())

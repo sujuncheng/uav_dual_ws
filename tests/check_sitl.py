@@ -34,7 +34,7 @@ def verify_approach(run, name, route, landing, sim, mine, start, *, target):
     point = route.target if target else route.inbound[-1]
     expected = point if target else sim["pad_xy_m"]
     board_yaw = route.target[3] if target else sim["pad_yaw_deg"]
-    leg = [v for v in mine if (v["t"] < start["RESTART"]) == target]
+    leg = [v for v in mine if (v["t"] < start.get("RESTART", math.inf)) == target]
 
     def records(key):
         return [v for v in leg if v["event"] == key]
@@ -138,7 +138,8 @@ def verify(run):
     field = json.loads((run/"field.json").read_text())
     cfg, routes, landing = load_run(run)
     simulation = load_yaml(run/"simulation.yaml")
-    sequence = stages(routes["uav1"])
+    returning = cfg["return_after_delivery"]
+    sequence = stages(routes["uav1"], return_after_delivery=returning)
     begins = [e for e in events if e["event"] == "BEGIN"]
     require([e["stage"] for e in begins] == sequence and events[-1]["event"] == "DONE",
             "unexpected stage sequence")
@@ -164,7 +165,8 @@ def verify(run):
     require(closest >= cfg["min_separation_m"], "minimum distance breached")
     release_confirmed = max(v["t"] for v in joints["RELEASE"].values())
     results = dict(minimum_separation_m=closest, release_confirmed_s=release_confirmed,
-                   requested_wait_s=cfg["relaunch_delay_s"], vehicles={})
+                   return_after_delivery=returning, requested_wait_s=cfg["relaunch_delay_s"] if returning else None,
+                   vehicles={})
     for i, name in enumerate(NAMES, 1):
         route = routes[name]
         mine = [v for v in observed if v["name"] == name]
@@ -175,10 +177,12 @@ def verify(run):
         require(field[name]["system"] == i and field[name]["source"] == "/gazebo" and
                 field[name]["topic"] == "/"+name+"/camera/rgb/image_raw" and
                 field[name]["frame"] == name+"/camera_optical_frame", name+" camera namespace")
-        target_info, home_info = (verify_approach(run, name, route, landing, simulation[name],
-                                                  mine, start, target=target) for target in (True, False))
-        departure = (*target_info["airframe_xy"], *route.target[2:])
-        plan = route.outbound + (departure,) + route.inbound[1:]
+        target_info = verify_approach(run, name, route, landing, simulation[name], mine, start, target=True)
+        plan, home_info = route.outbound, {}
+        if returning:
+            home_info = verify_approach(run, name, route, landing, simulation[name], mine, start, target=False)
+            departure = (*target_info["airframe_xy"], *route.target[2:])
+            plan = plan + (departure,) + route.inbound[1:]
         points = records("goal")
         require(len(points) == len(plan), "wrong waypoint count "+name)
         require(len(set(p["id"] for p in points)) == len(points), "duplicate goal stamp")
@@ -213,31 +217,32 @@ def verify(run):
         for state in records("fcu"):
             if not flights or flights[-1][1] != state["value"][1]:
                 flights.append((state["t"], state["value"][1]))
-        require([v for t, v in flights] == [False, True, False, True, False] and len(controllers) == 2,
-                name+" expected two flights with two disarms")
-        require(flights[2][0] <= release["t"] < servos[2]["t"] < flights[3][0],
+        count = 2 if returning else 1
+        require([v for t, v in flights] == [False]+[True, False]*count and len(controllers) == count,
+                name+" unexpected flight or disarm count")
+        require(flights[2][0] <= release["t"] < servos[2]["t"] < (flights[3][0] if returning else start["COMPLETE"]),
                 "actuator command outside the locked interval")
-        arm_out, arm_back = [e["value"]*1.e-9 for e in records("arm_request")]
-        for when, stage in zip((arm_out, arm_back), ("ARM_OUT", "ARM_BACK")):
+        arms = [e["value"]*1.e-9 for e in records("arm_request")]
+        require(len(arms) == count, name+" unexpected number of arm requests")
+        for when, stage in zip(arms, ("ARM_OUT", "ARM_BACK")):
             scheduled = begins[sequence.index(stage)]["execute_at"]
             offer = stage.replace("ARM_", "SYNC_")
             require(scheduled == begins[sequence.index(offer)]["execute_at"] and
                     all(abs(e["arm_at"]-scheduled) < 1.e-7 for e in joints[offer].values()),
                     "joint arming time not acknowledged")
             require(-.001 <= when-scheduled <= .10, "missed scheduled arm time")
-        require(arm_back >= release_confirmed+cfg["relaunch_delay_s"]-.01,
-                "relaunch delay not respected")
-        final_xy = tuple(float(trace[-1][k+str(i)]) for k in "xy")
-        home_error = distance(final_xy, route.field(simulation[name]["pad_xy_m"]))
-        require(home_error < .08 and float(trace[-1]["z"+str(i)]) < .09 and records("ground")[-1]["value"] == 1,
-                name+" final landing")
+        require(float(trace[-1]["z"+str(i)]) < .09 and records("ground")[-1]["value"] == 1, name+" final landing")
+        if returning:
+            require(arms[1] >= release_confirmed+cfg["relaunch_delay_s"]-.01, "relaunch delay not respected")
+            final_xy = tuple(float(trace[-1][k+str(i)]) for k in "xy")
+            home_info["home_error_m"] = distance(final_xy, route.field(simulation[name]["pad_xy_m"]))
+            require(home_info["home_error_m"] < .08, name+" final home position")
+            home_info["wait_until_rearm_s"] = arms[1]-release_confirmed
         lifts = [next(float(r["t"]) for r in trace if float(r["t"]) >= t and float(r["z"+str(i)]) > .15)
-                 for t in (arm_out, arm_back)]
+                 for t in arms]
         results["vehicles"][name] = dict(goals=len(points), release_s=release["t"],
-                                         wait_until_rearm_s=arm_back-release_confirmed,
-                                         arm_request_s=[arm_out, arm_back],
-                                         armed_feedback_s=[flights[1][0], flights[3][0]],
-                                         liftoff_s=lifts, delivery_error_m=delivery_error, home_error_m=home_error,
+                                         arm_request_s=arms, armed_feedback_s=[t for t, armed in flights if armed],
+                                         liftoff_s=lifts, delivery_error_m=delivery_error,
                                          target_approach=target_info, final_disarmed=True, **home_info)
     a, b = results["vehicles"].values()
     for key in ("arm_request_s", "armed_feedback_s", "liftoff_s"):
@@ -251,6 +256,9 @@ if __name__ == "__main__":
     folder = Path(sys.argv[1])
     result = verify(folder)
     (folder/"result.json").write_text(json.dumps(result, indent=2)+"\n")
-    print("[SITL] PASS   min distance %.3f m, relaunch skew %.0f ms, home errors %.1f / %.1f mm" %
-          (result["minimum_separation_m"], result["arm_request_skew_s"][1]*1000,
-           *(v["home_error_m"]*1000 for v in result["vehicles"].values())))
+    if result["return_after_delivery"]:
+        print("[SITL] PASS   min distance %.3f m, relaunch skew %.0f ms, home errors %.1f / %.1f mm" %
+              (result["minimum_separation_m"], result["arm_request_skew_s"][1]*1000,
+               *(v["home_error_m"]*1000 for v in result["vehicles"].values())))
+    else:
+        print("[SITL] PASS   both aircraft finished disarmed at target, no rearm")

@@ -1,7 +1,7 @@
-"""Two visual landings with one confirmed ground delivery, shared across platforms."""
+"""A confirmed ground delivery and optional return, shared across platforms."""
+import math
 import time
 
-import numpy as np
 import rospy
 from precision_mission.link import StopMission, now, rpc
 from precision_mission.mission import PrecisionFlight
@@ -19,7 +19,8 @@ class RoundTrip(PrecisionFlight):
         self.landed = False
         self.land_time = 0.
         self.locked_at = None
-        self.transit = self.transit_ready = False
+        self.transit_ready = False
+        self.next_arrival_report = 0.
 
     def launch(self, returning):
         raise NotImplementedError
@@ -29,12 +30,19 @@ class RoundTrip(PrecisionFlight):
         pose, speed = io.check(("POSE_CTRL",))
         if not io.owns_pose():
             raise StopMission("Goal ownership lost at barrier")
-        # Enter at the original precision. Only an already settled physical
-        # transit point has a wider exit band while the peer catches up.
-        error = np.linalg.norm(pose.xyz - np.asarray(self.destination[:3]))
-        within = (error <= .12 and speed <= .12) if self.transit_ready else (error <= .09 and speed <= .10)
-        ready = io.stable() and within
-        self.transit_ready = self.transit and ready
+        # Only a settled transit waypoint can use the wider limits while waiting.
+        kind = "transit_hold" if self.transit_ready else self.waypoint_kind
+        limits = self.route["waypoint_arrival"][kind]
+        error = math.dist(pose.xyz, self.destination[:3])
+        stable = io.stable()
+        ready = stable and error <= limits["distance_m"] and speed <= limits["speed_mps"]
+        self.transit_ready = self.waypoint_kind == "transit" and ready
+        instant = time.monotonic()
+        if not ready and instant >= self.next_arrival_report:
+            rospy.loginfo("[waypoint] %s %s base_stable=%s distance=%.3f/%.3f m speed=%.3f/%.3f m/s",
+                          self.destination_stage, kind, stable, error, limits["distance_m"],
+                          speed, limits["speed_mps"])
+            self.next_arrival_report = instant + 2.
         return ready
 
     def waypoints(self, returning):
@@ -45,10 +53,12 @@ class RoundTrip(PrecisionFlight):
             route = (self.link.delivery_fix.departure, *self.plan.inbound[1:])
         for i, point in enumerate(route):
             label = ("BACK_%d" % (len(route)-i)) if returning else "OUT_%d" % (i+1)
+            # go() still rechecks the previous waypoint with its own limits.
             self.go(point, label, previous_ready=self.at_waypoint)
             self.destination, self.destination_stage = point, label
-            self.transit = self.vehicle["environment"] == "physical" and 0 < i < len(route)-1
+            self.waypoint_kind = "takeoff" if i == 0 else "approach" if i == len(route)-1 else "transit"
             self.transit_ready = False
+            self.next_arrival_report = 0.
             self.sync.wait(label, self.at_waypoint)
 
     def land_request(self, guide, *, target=False):
@@ -162,10 +172,10 @@ class RoundTrip(PrecisionFlight):
         self.sync.wait("CLOSE", safe)
         self.delivery_complete = True
 
-    def home(self):
-        io = self.link
-        self.visual_land(target=False)
-        io.phase("COMPLETE")
+    def complete(self):
+        if self.sync.stage != "COMPLETE":
+            raise StopMission("Unexpected final stage " + self.sync.stage)
+        self.link.phase("COMPLETE")
         end = time.monotonic()+.7
         while time.monotonic() < end and not rospy.is_shutdown():
             self.sync.publish(True)
@@ -175,6 +185,8 @@ class RoundTrip(PrecisionFlight):
         self.launch(False)
         self.waypoints(False)
         self.deliver()
-        self.launch(True)
-        self.waypoints(True)
-        self.home()
+        if self.route["return_after_delivery"]:
+            self.launch(True)
+            self.waypoints(True)
+            self.visual_land(target=False)
+        self.complete()

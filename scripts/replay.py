@@ -38,7 +38,7 @@ def payload(run):
                 continue
             states.append([round(event["t"], 3), key, value])
         goals = [world(e["xyz"]) for e in obs if e["event"] == "goal"]
-        flights.append(dict(goals=goals[:len(goals)//2], pad=world(pads[name]["pad_xy_m"]),
+        flights.append(dict(goals=goals[:len(aircraft["waypoints"])+1], pad=world(pads[name]["pad_xy_m"]),
                             target=world(aircraft["target"]), states=states, metrics=result["vehicles"][name]))
     gates = [[round(e["t"], 3), e["stage"], e["event"], e.get("vehicle")]
              for e in lines(run/"events.jsonl")]
@@ -47,6 +47,7 @@ def payload(run):
     if not data or gates[-1][2] != "DONE":
         raise ValueError("A complete, verified SITL session is required")
     return dict(flights=flights, gates=gates, samples=data, hold=cfg["hold_s"],
+                returning=cfg.get("return_after_delivery", True),
                 delay=cfg["relaunch_delay_s"], closest=result["minimum_separation_m"])
 
 

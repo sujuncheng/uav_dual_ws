@@ -14,7 +14,7 @@ from precision_mission.link import StopMission
 class TestPeerTiming(unittest.TestCase):
     def setUp(self):
         self.cfg = dict(heartbeat_timeout_s=1.5, startup_timeout_s=45., min_separation_m=1.,
-                        waypoint_timeout_s=20., hold_s=.35, relaunch_delay_s=5.)
+                        waypoint_timeout_s=20., hold_s=.35, relaunch_delay_s=5., return_after_delivery=True)
         self.routes = {name: Route((0., y), (2., 0., 1.3, 0.),
                                    [(0., 0., 1.3, 0.), (2., 0., 1.3, 0.)],
                                    {"environment": "physical"})

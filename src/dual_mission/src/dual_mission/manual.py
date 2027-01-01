@@ -197,8 +197,9 @@ class PhysicalPilot(RoundTrip):
         limits = io.cfg["manual_takeoff"]
         rospy.logwarn("[%s] MANUAL_OUT 两位飞手分别确认首次解锁与 OFFBOARD，请勿手动拉升或横移。"
                       "双机 HOVER 后先飞垂直首点。交接上限 XY %.2f m，Z %.2f m，速度 %.2f m/s。"
-                      "投放后将自动解锁返航，无需二次操作。", self.sync.name,
-                      limits["max_xy_m"], limits["max_z_m"], limits["max_speed_mps"])
+                      "%s", self.sync.name, limits["max_xy_m"], limits["max_z_m"], limits["max_speed_mps"],
+                      "投放后将自动解锁返航，无需二次操作。" if io.cfg["return_after_delivery"] else
+                      "投放并闭合后在目标点结束，不再起飞。")
         self.sync.wait("MANUAL_OUT", io.manual_ready)
 
 

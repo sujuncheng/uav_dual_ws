@@ -8,6 +8,7 @@ from unittest.mock import Mock, patch
 import numpy as np
 
 from dual_mission.aircraft import DeliveryFix
+from dual_mission.config_paths import waypoint_arrival_defaults
 from dual_mission.manual import PhysicalPilot
 from precision_mission.link import StopMission, rpc
 from precision_mission.mission import PrecisionFlight
@@ -51,6 +52,19 @@ class TestWaypointTransfer(unittest.TestCase):
                 self.pilot.go(self.point, "BACK_2")
         io.send_goal.assert_not_called()
 
+    @patch("precision_mission.mission.rospy.loginfo")
+    @patch("precision_mission.mission.wait_tick")
+    def test_wait_for_base_is_reported_before_dual_checks(self, tick, log):
+        self.io.goal = None
+        self.io.owns_pose.return_value = True
+        self.io.stable.side_effect = [False, True]
+        self.io.check.return_value = SimpleNamespace(xyz=[.12, 0., 1.3]), .11
+        with patch("precision_mission.mission.time.monotonic", side_effect=[1., 1., 3.]):
+            self.pilot.go(self.point, "OUT_2")
+        tick.assert_called_once()
+        message, *args = log.call_args.args
+        self.assertIn("OUT_2 base_stable=False distance=0.120 m speed=0.110 m/s", message % tuple(args))
+
 
 class TestTransitArrival(unittest.TestCase):
     def setUp(self):
@@ -58,10 +72,18 @@ class TestTransitArrival(unittest.TestCase):
         out = [(0., 0., 1.3, 0.), (1., 0., 1.3, 0.), (2., 0., 1.3, 0.)]
         io.route = SimpleNamespace(vehicle={"environment": "physical"}, outbound=out, inbound=out[::-1])
         io.delivery_fix = DeliveryFix((2.3, .05), (2.22, .05, 1.3, 0.))
-        io.cfg = {"waypoint_timeout_s": 10.}
+        io.cfg = dict(waypoint_timeout_s=10., waypoint_arrival=waypoint_arrival_defaults(physical=True))
         io.owns_pose.return_value = io.stable.return_value = True
         self.pilot = PhysicalPilot(io, {})
         self.pilot.go = Mock()
+        log = patch("dual_mission.flight.rospy.loginfo")
+        self.log = log.start()
+        self.addCleanup(log.stop)
+        clock = patch("dual_mission.manual.now", return_value=10.)
+        clock.start()
+        self.addCleanup(clock.stop)
+        self.io.get.return_value = SimpleNamespace(landed_state=2,
+                                                   header=SimpleNamespace(stamp=Mock(to_sec=lambda: 10.)))
 
     def sample(self, err, speed=.09):
         pose = SimpleNamespace(xyz=np.asarray(self.pilot.destination[:3])+np.array([err, 0., 0.]))
@@ -71,40 +93,84 @@ class TestTransitArrival(unittest.TestCase):
     def test_both_legs_and_terminal_points(self):
         def arrive(stage, check):
             self.assertEqual(stage, self.pilot.destination_stage)
-            self.assertFalse(self.sample(.11, .11))
-            self.assertTrue(self.sample(.08))
-            self.assertEqual(self.sample(.11, .11), stage in ("OUT_2", "BACK_2"))
-            self.assertFalse(self.sample(.13))
-            self.assertFalse(self.sample(.11))
-            self.assertTrue(self.sample(.08))
+            transit = stage in ("OUT_2", "BACK_2")
+            self.assertFalse(self.sample(.18))
             self.assertFalse(self.sample(.08, .13))
-            self.assertFalse(self.sample(.08, .11))
+            self.assertEqual(self.sample(.14, .11), transit)
+            self.assertEqual(self.sample(.18, .13), transit)
+            self.assertFalse(self.sample(.21))
+            self.assertFalse(self.sample(.18))
+            self.assertTrue(self.sample(.08))
+            self.assertFalse(self.sample(.08, .16))
+            self.assertFalse(self.sample(.08, .13))
             self.assertTrue(self.sample(.08))
             self.io.stable.return_value = False
             self.assertFalse(self.sample(.08))
             self.io.stable.return_value = True
-            self.assertFalse(self.sample(.11))
+            self.assertFalse(self.sample(.18))
+            self.assertTrue(self.sample(.08))
+            self.assertEqual(self.sample(.11, .11), transit)
             self.assertTrue(self.sample(.08))
             self.assertTrue(check())
 
         self.io.sync.wait.side_effect = arrive
-        # Supply a current airborne report at both vertical takeoff points.
-        with patch("dual_mission.manual.now", return_value=10.):
-            self.io.get.return_value = SimpleNamespace(landed_state=2,
-                                                       header=SimpleNamespace(stamp=Mock(to_sec=lambda: 10.)))
-            for returning in (False, True):
-                self.pilot.waypoints(returning)
+        for returning in (False, True):
+            self.pilot.waypoints(returning)
         self.assertEqual(self.io.sync.wait.call_count, 6)
         self.assertEqual([c.args[0] for c in self.pilot.go.call_args_list],
                          self.io.route.outbound + [self.io.delivery_fix.departure] + self.io.route.inbound[1:])
 
     def test_simulated_routes_keep_original_threshold(self):
         self.pilot.vehicle["environment"] = "sim"
+        self.pilot.route["waypoint_arrival"] = waypoint_arrival_defaults(physical=False)
 
         def arrive(stage, _check):
             if stage == "OUT_2":
                 self.assertTrue(self.sample(.08))
                 self.assertFalse(self.sample(.11))
+
+        self.io.sync.wait.side_effect = arrive
+        self.pilot.waypoints(False)
+
+    def test_limits_follow_leg_order_and_only_hold_the_current_point(self):
+        self.pilot.route["waypoint_arrival"] = dict(
+            takeoff=dict(distance_m=.06, speed_mps=.10), approach=dict(distance_m=.08, speed_mps=.10),
+            transit=dict(distance_m=.13, speed_mps=.11), transit_hold=dict(distance_m=.18, speed_mps=.14))
+        # Two consecutive transit points must each pass the entry test independently.
+        out = self.io.route.outbound
+        out.insert(2, (1.5, 0., 1.3, 0.))
+        self.io.route.inbound = out[::-1]
+
+        def arrive(stage, check):
+            if stage in ("OUT_1", "BACK_4"):
+                self.assertFalse(self.sample(.07))
+                self.assertTrue(self.sample(.05))
+            elif stage in ("OUT_4", "BACK_1"):
+                self.assertFalse(self.sample(.09))
+                self.assertTrue(self.sample(.07))
+            else:
+                self.assertFalse(self.sample(.14))
+                self.assertFalse(self.sample(.12, .12))
+                self.assertTrue(self.sample(.12, .10))
+                self.assertTrue(self.sample(.17, .13))
+            self.assertTrue(check())
+
+        self.io.sync.wait.side_effect = arrive
+        for returning in (False, True):
+            self.pilot.waypoints(returning)
+
+    def test_vertical_error_and_goal_ownership_still_gate_transit(self):
+        def arrive(stage, check):
+            if stage != "OUT_2":
+                return
+            self.io.check.return_value = SimpleNamespace(xyz=np.array([1.12, 0., 1.42])), .06
+            self.assertFalse(check())  # 12 cm XY plus 12 cm Z exceeds 15 cm in 3D.
+            msg, *args = self.log.call_args.args
+            self.assertIn("OUT_2 transit base_stable=True distance=0.170/0.150 m", msg % tuple(args))
+            self.assertTrue(self.sample(.12))
+            self.io.owns_pose.return_value = False
+            with self.assertRaisesRegex(StopMission, "ownership"):
+                check()
 
         self.io.sync.wait.side_effect = arrive
         self.pilot.waypoints(False)

@@ -83,6 +83,8 @@ if __name__ == "__main__":
     make_profile(target, sys.argv[2] if len(sys.argv) == 3 else None)
     config = read(target/"mission.yaml")
     config["physical_verified"] = True
+    if "--target-only" in sys.argv[3:]:
+        config["return_after_delivery"] = False
     # Neither return height can be inferred from the departure point or peer.
     config["uav1"]["target"][2] = 1.15
     config["uav2"]["target"][2] = 1.45

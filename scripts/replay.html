@@ -102,7 +102,7 @@ const colors=['--one','--two'], start=samples[0][0], end=samples.at(-1)[0], time
 const css=name=>getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const ready=stage=>gates.filter(e=>e[1]===stage&&e[2]==='READY').map(e=>e[0]);
 const begins=stage=>gates.find(e=>e[1]===stage&&e[2]==='BEGIN')[0];
-const arming=Math.max(...flights.map(f=>f.metrics.arm_request_s[1])), release=Math.max(...ready('RELEASE'));
+const arming=data.returning?Math.max(...flights.map(f=>f.metrics.arm_request_s[1])):null, release=Math.max(...ready('RELEASE'));
 const phases={PREPARE:'起飞准备',PREPARE_OUT:'检查连接',INIT_CLOSED:'初始化舵机',OFFBOARD_OUT:'进入外部控制',
  SYNC_OUT:'确认起飞时刻',SYNC_BACK:'确认返航时刻',ARM_OUT:'首次解锁',ACQUIRE_TARGET:'投放点视觉定位',LAND_TARGET:'目标点降落',TARGET_LOCKED:'目标点已锁桨',RELEASE:'地面投放',CLOSE:'关闭投放口',
  RESTART:'准备返航',PREPARE_BACK:'准备返航',OFFBOARD_BACK:'等待再次解锁',ARM_BACK:'再次解锁',
@@ -116,10 +116,11 @@ const units=flights.map((f,i)=>{
  card.querySelector('h2').style.color='var('+colors[i]+')';
  return [card.querySelector('.tag'),...card.querySelectorAll('.info span')];
 });
-const homeErr=flights.map(f=>(100*f.metrics.home_error_m).toFixed(2)).join(' / ');
+const errors=flights.map(f=>(100*(data.returning?f.metrics.home_error_m:f.metrics.delivery_error_m)).toFixed(2)).join(' / ');
+const finish=data.returning?'最终距板心 '+errors+' cm':'投放口距目标板心 '+errors+' cm，投放后结束';
 const skew=key=>Math.round(1000*Math.abs(flights[0].metrics[key][1]-flights[1].metrics[key][1]));
-$('summary').textContent='最小水平间距 '+data.closest.toFixed(2)+' m　·　返程解锁请求相差 '+skew('arm_request_s')+
- ' ms　·　飞控确认相差 '+skew('armed_feedback_s')+' ms　·　离地相差 '+skew('liftoff_s')+' ms（高度超过 0.15 m）　·　最终距板心 '+homeErr+' cm';
+$('summary').textContent='最小水平间距 '+data.closest.toFixed(2)+' m　·　'+(data.returning?'返程解锁请求相差 '+skew('arm_request_s')+
+ ' ms　·　飞控确认相差 '+skew('armed_feedback_s')+' ms　·　离地相差 '+skew('liftoff_s')+' ms（高度超过 0.15 m）　·　':'')+finish;
 time.min=start; time.max=end;
 function ctxFor(id){
  const el=$(id), w=el.clientWidth, h=el.clientHeight, ratio=window.devicePixelRatio||1;
@@ -202,11 +203,11 @@ function render(){
       alone>=0?(alone+1)+' 号机已到位，等待 '+(2-alone)+' 号机到达自己的航点。':'两机各自飞往本段终点，双机到齐后统一放行。';
  }else if(stage==='LAND_TARGET')detail='两机按各自锁定的板心校位缓降，落地锁桨后确认投放口位置。';
  else if(['RELEASE','CLOSE','RESTART','OFFBOARD_BACK','SYNC_BACK','ARM_BACK'].includes(stage)){
-  detail=t<release?'等待两机确认舵机打开。':'两机均已确认投放，最短等待 '+data.delay+' 秒。'+
+  detail=t<release?'等待两机确认舵机打开。':!data.returning?'两机均已确认投放，闭合投放口后结束任务。':'两机均已确认投放，最短等待 '+data.delay+' 秒。'+
    (t<arming?'已过 '+(t-release).toFixed(2)+' 秒。':'已发送返程解锁请求。');
  }else if(stage==='ACQUIRE'||stage==='ACQUIRE_TARGET')detail='两机各自等高靠近板心，再用新帧和拍摄时的飞控位姿解算固定落点。';
  else if(stage==='VISUAL_LAND')detail='识别已关闭。两机跟踪本机地图位置参考，校位、缓降后各自移交飞控。';
- else if(stage==='COMPLETE')detail='两机已落地锁桨，最终距板心 '+homeErr+' cm。';
+ else if(stage==='COMPLETE')detail='两机已落地锁桨，'+finish+'。';
  $('detail').textContent=detail;
  $('distance').textContent=Math.hypot(row[1]-row[4],row[2]-row[5]).toFixed(2)+' m';
  flights.forEach((f,k)=>{
@@ -237,8 +238,9 @@ $('play').onclick=()=>{
 };
 time.oninput=()=>jump(time.value);
 const example=Math.min(...ready('OUT_2'));
-const stamps=[['起飞',start],['航点等待',example],['落地投放',release],['再次解锁',arming],
- ['原路返回',begins('BACK_'+(flights[0].goals.length-1))],['视觉降落',begins('VISUAL_LAND')],['完成',end]];
+const stamps=[['起飞',start],['航点等待',example],['目标降落',begins('LAND_TARGET')],['落地投放',release]];
+if(data.returning)stamps.push(['再次解锁',arming],['原路返回',begins('BACK_'+flights[0].goals.length)],['起点降落',begins('VISUAL_LAND')]);
+stamps.push(['完成',end]);
 stamps.forEach(([title,t])=>{
  const btn=document.createElement('button');btn.textContent=title;btn.onclick=()=>jump(t);$('jumps').append(btn);
 });

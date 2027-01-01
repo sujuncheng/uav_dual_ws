@@ -32,6 +32,16 @@ AIRCRAFT = ("uav1", "uav2")
 MANUAL_TAKEOFF = dict(max_xy_m=.25, max_z_m=.50, max_speed_mps=.50)
 
 
+def waypoint_arrival_defaults(*, physical):
+    """Independent limits for each stage, including profiles predating waypoint_arrival."""
+    limits = {kind: dict(distance_m=.09, speed_mps=.10)
+              for kind in ("takeoff", "transit", "transit_hold", "approach")}
+    if physical:
+        limits["transit"].update(distance_m=.15, speed_mps=.12)
+        limits["transit_hold"].update(distance_m=.20, speed_mps=.15)
+    return limits
+
+
 def base_control():
     base = Path(os.environ.get("UAV_BASE_WS", Path.home()/"uav_base_ws")).expanduser()
     if "UAV_BASE_WS" not in os.environ and not base.is_dir():
@@ -118,11 +128,15 @@ def physical_mission(source):
         del mission[name]["camera_position_flu_m"], mission[name]["servo"]
     mission["startup_timeout_s"] = 180
     mission["manual_takeoff"] = MANUAL_TAKEOFF.copy()
+    mission["waypoint_arrival"] = waypoint_arrival_defaults(physical=True)
     return ("# 实机示例航线。核实两机原点、轴向、航线和投放口位置后再审核。\n"
             "# 航点为 [x, y, z, yaw_deg]，单位为米和度。target 的 XY 是投放码板预期中心。起点和投放点使用同规格码板。\n"
             "# 首点在本机原点正上方。两机航点数量相同，返航由任务程序自动倒序。\n"
-            + "# 首次起飞由飞手确认。双机投放并闭合后将自动解锁，升至各自 target 的 Z 高度。\n"
+            + "# 首飞由飞手确认。return_after_delivery 为 true 时，双机投放并闭合后自动解锁返航。\n"
+            + "# 设为 false 时，两机在 target 落地锁桨、投放并闭合后结束，不再起飞。\n"
             + "# manual_takeoff 仅用于 MANUAL_OUT，限制水平偏移、起飞过渡的最高 map Z 和三轴合速度。\n"
+            + "# waypoint_arrival 为底座确认稳定后的三维距离和合速度上限，去程、返程分别从首点开始计。\n"
+            + "# takeoff 首点，transit 中途点，transit_hold 中途已到位等对机，approach 视觉前末点。\n"
             + "# relaunch_delay_s 从双机打开回执齐全开始。现场验收完成后再授权，更新配置后重新核查。\n"
             + yaml.safe_dump(dict(physical_verified=False, **mission), sort_keys=False, default_flow_style=None)).encode()
 

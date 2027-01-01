@@ -56,14 +56,18 @@ def fcu(name):
     handover_fault = (ROOT/"handover-fault").exists()
     reject_arm = (ROOT/"arm-reject").exists() and name == "uav2"
     ground_withdrawn = False
+    drift_stages = ("OUT_2", "BACK_2") if name == "uav1" else ()
+    drifting = False
 
     def progress(msg):
         nonlocal ground_withdrawn
-        if msg.stage == "OFFBOARD_BACK" and msg.ready:
+        if msg.stage in drift_stages and msg.ready and msg.pose_valid:
+            print("transit", msg.stage, msg.local_position.y, flush=True)
+        if handover_fault and name == "uav2" and msg.stage == "OFFBOARD_BACK" and msg.ready:
             ground_withdrawn = True
 
-    if handover_fault and name == "uav2":
-        rospy.Subscriber("/uav2/progress", Progress, progress)
+    if drift_stages or handover_fault:
+        rospy.Subscriber("/"+name+"/progress", Progress, progress)
 
     def command(msg):
         nonlocal target, free_yaw_observed
@@ -77,7 +81,8 @@ def fcu(name):
         target = msg
 
     def phase(msg):
-        nonlocal arm_time, free_yaw_observed, rest_z
+        nonlocal arm_time, free_yaw_observed, rest_z, drifting
+        drifting = msg.data in drift_stages
         print("phase", msg.data, flush=True)
         if msg.data in ("ACQUIRE_TARGET", "ACQUIRE"):
             free_yaw_observed = False
@@ -133,7 +138,7 @@ def fcu(name):
             awaiting_armed, state.armed = None, True
             rise_started = time.monotonic()
             print("arm confirmed", time.time(), flush=True)
-        speed.twist.linear.z = 0.
+        speed.twist.linear.y = speed.twist.linear.z = 0.
         if state.mode == "AUTO.LAND":
             p.z = max(rest_z, p.z-.0125)
             if p.z == rest_z:
@@ -146,6 +151,12 @@ def fcu(name):
                 p.z += target.velocity.z/40
             else:
                 p.x, p.y, p.z = target.position.x, target.position.y, target.position.z
+                if drifting:
+                    # A lateral tracking error outside the old 9 cm limit, crossing
+                    # the new 15 cm entry band without exceeding the Base speed limit.
+                    angle = 4.5*time.monotonic()
+                    p.y += .15 + .024*math.sin(angle)
+                    speed.twist.linear.y = .108*math.cos(angle)
                 if not target.type_mask & PositionTarget.IGNORE_YAW:
                     pose.pose.orientation.z = math.sin(target.yaw/2.)
                     pose.pose.orientation.w = math.cos(target.yaw/2.)

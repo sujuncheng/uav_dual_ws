@@ -10,7 +10,7 @@ from precision_vision.model import load_yaml, number
 from uav_client import validate_mission
 
 from .bootstrap import NAMES
-from .config_paths import MANUAL_TAKEOFF
+from .config_paths import MANUAL_TAKEOFF, waypoint_arrival_defaults
 
 
 @dataclass(frozen=True)
@@ -127,8 +127,35 @@ def check_separation(routes, radius, minimum, *, defer_delivery=False):
         check_delivery(routes, {name: routes[name].outbound[-1][:2] for name in NAMES}, minimum)
 
 
+def _arrival_settings(overrides, physical):
+    arrival = waypoint_arrival_defaults(physical=physical)
+    if not isinstance(overrides, dict):
+        raise ValueError("waypoint_arrival must be a YAML mapping")
+    for kind, group in overrides.items():
+        path = "waypoint_arrival." + str(kind)
+        if kind not in arrival:
+            raise ValueError("Unexpected " + path)
+        if not isinstance(group, dict):
+            raise ValueError(path + " must be a YAML mapping")
+        for key, value in group.items():
+            if key not in arrival[kind]:
+                raise ValueError("Unexpected %s.%s" % (path, key))
+            arrival[kind][key] = number(value, path+"."+key, .01, .50)
+    # A partial override must never create a tighter exit band than entry.
+    hold = arrival["transit_hold"]
+    for key, entry in arrival["transit"].items():
+        if key not in overrides.get("transit_hold", {}):
+            hold[key] = max(hold[key], entry)
+        elif hold[key] < entry:
+            raise ValueError("waypoint_arrival.transit_hold." + key + " must be >= transit." + key)
+    return arrival
+
+
 def mission_settings(mission_file, *, physical=False):
     cfg = load_yaml(mission_file)
+    if type(cfg.setdefault("return_after_delivery", True)) is not bool:
+        raise ValueError("mission.yaml return_after_delivery must be a YAML boolean")
+    cfg["waypoint_arrival"] = _arrival_settings(cfg.get("waypoint_arrival", {}), physical)
     if physical:
         limits = cfg.setdefault("manual_takeoff", {})
         if not isinstance(limits, dict):
@@ -141,8 +168,8 @@ def mission_settings(mission_file, *, physical=False):
         number(limits["max_z_m"], "manual_takeoff.max_z_m", .10, .60)
         number(limits["max_speed_mps"], "manual_takeoff.max_speed_mps", .05, .60)
     fields(cfg, "uav1 uav2 hold_s post_disarm_delay_s relaunch_delay_s open_s ground_xy_m "
-           "min_separation_m startup_timeout_s waypoint_timeout_s landing_timeout_s "
-           "heartbeat_timeout_s" + (" physical_verified manual_takeoff" if physical else ""), "mission")
+           "return_after_delivery min_separation_m startup_timeout_s waypoint_timeout_s landing_timeout_s "
+           "heartbeat_timeout_s waypoint_arrival" + (" physical_verified manual_takeoff" if physical else ""), "mission")
     if physical and type(cfg["physical_verified"]) is not bool:
         raise ValueError("mission.yaml physical_verified must be a YAML boolean")
     for key in ("startup_timeout_s", "waypoint_timeout_s", "landing_timeout_s"):
@@ -212,13 +239,13 @@ def load_run(run):
     return load_plan(run/"mission.yaml", run, run/"config/control.yaml")
 
 
-def stages(route):
+def stages(route, *, return_after_delivery=True):
     n = len(route.outbound)
     out = (["MANUAL_OUT"] if route.vehicle["environment"] == "physical"
            else ["OFFBOARD_OUT", "SYNC_OUT", "ARM_OUT"])
-    return (["PREPARE"] + out +
-            ["OUT_%d" % i for i in range(1, n+1)] +
-            ["ACQUIRE_TARGET", "LAND_TARGET", "RELEASE", "CLOSE", "RESTART",
-             "OFFBOARD_BACK", "SYNC_BACK", "ARM_BACK"] +
-            ["BACK_%d" % i for i in range(n, 0, -1)] +
-            ["ACQUIRE", "VISUAL_LAND", "COMPLETE"])
+    steps = (["PREPARE"] + out + ["OUT_%d" % i for i in range(1, n+1)] +
+             ["ACQUIRE_TARGET", "LAND_TARGET", "RELEASE", "CLOSE"])
+    if return_after_delivery:
+        steps += (["RESTART", "OFFBOARD_BACK", "SYNC_BACK", "ARM_BACK"] +
+                  ["BACK_%d" % i for i in range(n, 0, -1)] + ["ACQUIRE", "VISUAL_LAND"])
+    return steps + ["COMPLETE"]

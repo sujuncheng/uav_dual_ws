@@ -32,6 +32,14 @@ uav2:
     open_deg: 0
     ack_timeout_s: 1.0
 
+# 仿真默认保留原到点精度。实机参数在 config/local/physical/mission.yaml 中单独配置。
+# 已获得底座到达确认后，继续检查三维距离（m）和三轴合速度（m/s）。
+waypoint_arrival:
+  takeoff:      {distance_m: 0.09, speed_mps: 0.10}  # 去程、返程各自的起飞点
+  transit:      {distance_m: 0.09, speed_mps: 0.10}  # 中途首次到位
+  transit_hold: {distance_m: 0.09, speed_mps: 0.10}  # 中途已到位，等待对机
+  approach:     {distance_m: 0.09, speed_mps: 0.10}  # 进入视觉前的末点
+return_after_delivery: true    # false 时两机在 target 落地锁桨、投放并闭合后结束，不再起飞
 hold_s: 0.35                   # 同一航点两机都稳定后，需共同持续的时间
 post_disarm_delay_s: 0.50      # 两机已落地上锁后到打开投放口的最短时间
 relaunch_delay_s: 5.0          # 较晚一架收到打开回执后，至双机再次解锁的最短时间

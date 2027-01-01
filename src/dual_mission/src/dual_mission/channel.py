@@ -25,7 +25,7 @@ class Channel:
     def __init__(self, name, run_id, route, cfg, fault):
         self.name = name
         self.run_id = run_id
-        self.steps = stages(route)
+        self.steps = stages(route, return_after_delivery=cfg["return_after_delivery"])
         self.remote = name == "uav2" and route.vehicle["environment"] == "physical"
         self.delivery = route.outbound[-1][:2] if route.vehicle["environment"] == "physical" else ()
         self.step = 0

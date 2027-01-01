@@ -241,6 +241,8 @@ class Deployment:
 
     def handover(self):
         # Only our pilot asks, after both CLOSE acknowledgements. Require independent ground evidence.
+        if not self.site.cfg["return_after_delivery"]:
+            raise RuntimeError("本轮投放后结束，拒绝更换返航控制器")
         self.healthy()
         if check_platform(self.site, self.name, owner=self.owner) != self.controller:
             raise RuntimeError("拒绝更换其他控制器")
@@ -291,7 +293,7 @@ class Deployment:
                 if any(code not in (None, 0) for code in codes) or rospy.is_shutdown():
                     raise RuntimeError("双机任务异常结束，请核对两机状态。"+self.flight_error(token, codes))
                 if all(code == 0 for code in codes):
-                    if not replaced:
+                    if self.site.cfg["return_after_delivery"] and not replaced:
                         raise RuntimeError("任务缺少返航控制器交接")
                     print("[deploy] 本机任务完成")
                     return

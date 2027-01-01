@@ -12,7 +12,7 @@ class Barrier:
     def __init__(self, cfg, routes, run_id, now, wall, *, landing_radius=None):
         self.cfg, self.routes, self.run_id = cfg, routes, run_id
         self.landing_radius = landing_radius
-        self.steps = stages(routes[NAMES[0]])
+        self.steps = stages(routes[NAMES[0]], return_after_delivery=cfg["return_after_delivery"])
         self.physical = "MANUAL_OUT" in self.steps
         self.step = 0
         self.reports = {}
