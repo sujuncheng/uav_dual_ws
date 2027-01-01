@@ -133,7 +133,8 @@ class RoundTrip(PrecisionFlight):
         io = self.link
         stage = "ACQUIRE_TARGET" if target else "ACQUIRE"
         point = self.plan.target if target else self.plan.inbound[-1]
-        offset = io.servo["position_flu_m"] if target and self.route.get("vision_enabled", True) else (0., 0.)
+        compensate = target and self.route.get("drop_enabled", True) and self.route.get("vision_enabled", True)
+        offset = io.servo["position_flu_m"] if compensate else (0., 0.)
         guide = self.acquire(point, phase=stage, offset_flu=offset)
         if target:
             # Retain the route's cruise height and heading, but ascend over the corrected XY.
@@ -161,6 +162,11 @@ class RoundTrip(PrecisionFlight):
                 raise StopMission("No authorized landing")
             return io.ground_check(True, "LANDED")
 
+        if not self.route.get("drop_enabled", True):
+            if not safe():
+                raise StopMission("Target landing not confirmed")
+            self.delivery_complete = True
+            return
         if self.drop_attempted:
             raise StopMission("Refusing repeated release")
         self.drop_attempted = True

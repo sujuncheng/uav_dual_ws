@@ -1,14 +1,25 @@
 # 双机协同往返与 ArUco 精准降落
 
-两架 PX4 飞机各有一条航线。先到的飞机在自己的点上等，等同一序号的两机都稳定到位，协调节点才允许继续。**默认往返，两次降落都用 ArUco。** 在 `mission.yaml` 顶层设置 `vision_enabled: false` 可让两次降落都使用[配置坐标](docs/deployment.md#是否启用视觉识别)。`return_after_delivery: false` 可在投放闭合后留在目标点。两个开关独立生效。
+两架 PX4 飞机各有一条航线。先到的飞机在自己的点上等，等同一序号的两机都稳定到位，协调节点才允许继续。**默认往返，两次降落都用 ArUco。** 在 `mission.yaml` 顶层设置 `vision_enabled: false` 可让两次降落都使用[配置坐标](docs/deployment.md#是否启用视觉识别)。`return_after_delivery: false` 可在投放闭合后留在目标点。视觉、投放和返航开关独立生效。
 
-开启视觉时，两机分别等高粗调，用新采集的多帧图像和拍摄时的飞控位姿锁定各自的板心。两机都就绪后才校位、缓降。投放点以投放口对准板心。启用返航时，锁桨投放并等待约定时间后再次解锁。按各自航点倒序飞回后，重新识别起点码板，以机体参考点对准板心。
+开启视觉时，两机分别等高粗调，用新采集的多帧图像和拍摄时的飞控位姿锁定各自的板心。两机都就绪后才校位、缓降。启用投放时以投放口对准板心。启用返航时，锁桨投放并等待约定时间后再次解锁。按各自航点倒序飞回后，重新识别起点码板，以机体参考点对准板心。
 
 **仿真**使用 ROS Noetic、PX4 SITL 和 Gazebo Classic。两架机都使用下视相机和原图中的嵌套 ArUco 板。舵机由 ROS 节点模拟命令与回执，没有接入硬件，也没有模拟载荷脱离后的动力学。双机工作空间内含视觉、码板、校位降落与外设启动代码，唯一需要叠加的项目工作空间是 `uav_base_ws`。
 
 **实机适配**在两台机载电脑上都运行 `bash start_physical.sh`，程序按 `config/local/physical/team.yaml` 中的 IP 识别机号、配置 ROS 网络、启动本机设备并配对。每台电脑有独立的 ROS Master，同步任务阶段、进度和各机末段终点。**只有首次起飞需要飞手确认解锁和 OFFBOARD。** 启用返航时，两机在目标点落地锁桨，收到打开和闭合回执并通过复检后，会自动切换 OFFBOARD、按约定时刻请求解锁。双方确认接管后先升至各自 `target` 高度，两机都稳定到位再沿原路返航。投放区须保持无人。默认关闭任务授权，详见[双机实机部署与验收](docs/deployment.md)。双次视觉降落尚未实飞验收。
 
 [此前版本的双机回放](docs/results/pose_ref_flight.html) · [双次视觉降落与故障测试](docs/validation.md#投放点与起点双次视觉降落) · [初始化本地参数](#初始化本地参数) · [单机视觉测试](#单机视觉测试) · [航线模板](src/dual_mission/config/mission.yaml) · [降落模板](src/precision_bringup/config/precision.yaml)
+
+## 无舵机运行
+
+两台机载电脑都在 `config/local/physical/precision.yaml` 中修改已有的 `drop.enabled`。仿真使用 `config/local/precision.yaml`。
+
+```yaml
+drop:
+  enabled: false
+```
+
+关闭后不需要舵机串口或 `servo.yaml`，不会初始化或发送投放命令。视觉模式下机体中心对准板心，关闭视觉时对准 `target` 的 XY。两机仍须在目标点落地锁桨。`mission.yaml` 的 `return_after_delivery: false` 表示就地结束，`true` 表示两机锁桨并满足等待时间及返航条件后自动起飞。详见[实机配置](docs/deployment.md#舵机配置)。
 
 ## 初始化本地参数
 
@@ -129,8 +140,8 @@ bash start_sim.sh --mission docs/results/variant.yaml --gui --view both
 | `hold_s` | 默认 0.35 s，从两机均稳定到位起计。任一架偏离或报告失效会取消共同计时 |
 | `post_disarm_delay_s` | 默认 0.50 s，从两机均确认落地、上锁且投放位置合格后计时 |
 | `open_s` | 两机都确认打开后至少保持 1.0 s，之后闭合并确认 |
-| `relaunch_delay_s` | 从协调节点收齐两机打开回执起，到允许再次解锁的最短时间，默认 5.0 s。闭合、控制器就绪检查和预定共同发令时间也必须满足 |
-| `ground_xy_m`、`min_separation_m` | 投放时水平容差 0.16 m，开启视觉检查投放口到板心，关闭时检查机体到目标点，最小机间水平距离 1.50 m。规划时检查同一段上的任意进度组合，运行时也检查两机位置 |
+| `relaunch_delay_s` | 从协调节点收齐两机打开回执起（无投放时从两机确认落地锁桨起），到允许再次解锁的最短时间，默认 5.0 s。闭合、控制器就绪检查和预定共同发令时间也必须满足 |
+| `ground_xy_m`、`min_separation_m` | 目标点落地水平容差 0.16 m，视觉与投放同时开启时检查投放口到板心，其他模式检查机体到落点，最小机间水平距离 1.50 m。规划时检查同一段上的任意进度组合，运行时也检查两机位置 |
 | `heartbeat_timeout_s` | 默认 1.5 s。失联时停止任务，旧轮次、旧目标或错误阶段的到达消息无法推进航线 |
 | `simulation.yaml` 内各机 `pad_xy_m`、`pad_yaw_deg` | 仅用于放置起点着陆板和验收。两块板都故意偏离起点，开启视觉时依靠图像找到板心，关闭时按本机原点验收 |
 

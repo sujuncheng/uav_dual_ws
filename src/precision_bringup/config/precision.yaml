@@ -1,6 +1,6 @@
-# 双机航线、等待与投放参数统一放在同一场地的 mission.yaml 或仿真任务配置里。
+# 本文件控制投放开关与降落参数，航线、等待时间和返航开关见同一场地的 mission.yaml。
 drop:
-  enabled: true               # 双机任务需要本地舵机桥和命令回执
+  enabled: true               # false 时不启动舵机串口、不初始化、不投放，目标点仍需落地锁桨
 
 landing:
   pad_z_m: 0.0                # 起点板面 map Z（米）。未单独设置 target 时，两处共用此值

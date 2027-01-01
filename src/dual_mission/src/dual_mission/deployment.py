@@ -200,23 +200,26 @@ class Deployment:
 
     def start_platform(self):
         profile = make_lio_profile(self.site, self.name, self.base, self.log/"lio")
-        self.run_check("drivers", ["rosrun", "precision_bringup", "peripherals.py", "--physical",
-                                   "--check-only", *self.site.peripheral_args(self.name)], 15)
+        vision, drop = self.site.cfg["vision_enabled"], self.site.cfg["drop_enabled"]
+        if vision or drop:
+            self.run_check("drivers", ["rosrun", "precision_bringup", "peripherals.py", "--physical",
+                                       "--check-only", *self.site.peripheral_args(self.name)], 15)
         communication = communication_args(profile, self.unit)
         self.start_master()
         start_lio(self, profile, communication)
         self.wait("MAVROS、FAST-LIO 与里程计桥接", lambda: self.published(
             "/mavros/state", "/mavros/extended_state", "/Odometry", "/mavros/odometry/out"), self.timeout)
         self.start_controller()
-        self.launch("peripherals", self.cli+["--peripherals", self.name, self.site.folder])
-        vision = self.site.cfg["vision_enabled"]
-        topics = ["/uav_servo/ack"]
-        if vision:
-            camera = self.site.routes[self.name].vehicle["camera"]
-            topics.extend([camera["image_topic"], camera["info_topic"], "/precision/camera_ready", "/precision/target"])
-        self.wait_interfaces("相机、视觉与舵机串口桥" if vision else "舵机串口桥", 45,
-                             topics, ("/uav_servo/command",))
-        print("[deploy] 外设话题已发布，开始地面预检（最长 20 秒）")
+        if vision or drop:
+            self.launch("peripherals", self.cli+["--peripherals", self.name, self.site.folder])
+            topics = ["/uav_servo/ack"] if drop else []
+            if vision:
+                camera = self.site.routes[self.name].vehicle["camera"]
+                topics.extend([camera["image_topic"], camera["info_topic"],
+                               "/precision/camera_ready", "/precision/target"])
+            label = "相机、视觉与舵机串口桥" if vision and drop else "相机与视觉" if vision else "舵机串口桥"
+            self.wait_interfaces(label, 45, topics, ("/uav_servo/command",) if drop else ())
+        print("[deploy] 开始地面预检（最长 20 秒）")
         check_idle(timeout=20., vision_enabled=vision)
         if check_platform(self.site, self.name) != self.controller:
             raise RuntimeError("本机控制器已变更")
@@ -241,9 +244,9 @@ class Deployment:
             self.return_request.set()
 
     def handover(self):
-        # Only our pilot asks, after both CLOSE acknowledgements. Require independent ground evidence.
+        # Only our pilot asks, after both target ground phases complete. Require independent ground evidence.
         if not self.site.cfg["return_after_delivery"]:
-            raise RuntimeError("本轮投放后结束，拒绝更换返航控制器")
+            raise RuntimeError("本轮在目标点结束，拒绝更换返航控制器")
         self.healthy()
         if check_platform(self.site, self.name, owner=self.owner) != self.controller:
             raise RuntimeError("拒绝更换其他控制器")

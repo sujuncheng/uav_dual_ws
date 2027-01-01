@@ -88,6 +88,25 @@ class TestSite(unittest.TestCase):
         with patch("dual_mission.bootstrap.local_addresses", return_value=set()):
             self.assertIsNone(validation_vehicle(self.folder))
 
+    def test_no_drop_skips_servo_files_and_compensation(self):
+        self.change("precision.yaml", "drop.enabled", False)
+        for name in NAMES:
+            (self.folder/name/"lio/servo/servo.yaml").unlink()
+        for vision in (True, False):
+            self.change("mission.yaml", "vision_enabled", vision)
+            site = load_site(self.folder)
+            self.assertFalse(site.cfg["drop_enabled"])
+            for route in site.routes.values():
+                self.assertNotIn("servo", route.vehicle)
+                self.assertEqual("camera" in route.vehicle, vision)
+                self.assertEqual(route.outbound[-1], route.target)
+            for returning in (True, False):
+                cfg = dict(site.cfg, return_after_delivery=returning)
+                steps = Barrier(cfg, site.routes, "run", 1., 10.).steps
+                self.assertNotIn("RELEASE", steps)
+                self.assertNotIn("CLOSE", steps)
+                self.assertEqual(steps[steps.index("LAND_TARGET")+1], "RESTART" if returning else "COMPLETE")
+
     def test_no_vision_ignores_board_and_camera_but_keeps_servo(self):
         original = load_site(self.folder)
         self.change("mission.yaml", "vision_enabled", False)
@@ -341,7 +360,7 @@ class TestSite(unittest.TestCase):
             ("team.yaml", "physical_verified", True),
             ("mission.yaml", "uav2.origin_xy_m", [0., 1.49]),
             ("mission.yaml", "uav1.camera_position_flu_m", [0, 0, 0]),
-            ("precision.yaml", "drop.enabled", False),
+            ("precision.yaml", "drop.enabled", "false"),
         ]
         for file, key, val in invalid:
             original = (self.folder/file).read_text()

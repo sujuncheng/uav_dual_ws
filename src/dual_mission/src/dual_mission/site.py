@@ -34,7 +34,9 @@ def _device_settings(profile, vehicle):
     link = flight_connection(load_yaml(profile/"vehicle.yaml"), load_yaml(profile/"mavros.yaml"))
     if not re.fullmatch(r"/dev/[A-Za-z0-9._/+:-]+:[1-9][0-9]*", link["fcu_url"]):
         raise ValueError("Expected a local serial MAVROS fcu_url in "+str(profile/"vehicle.yaml"))
-    paths = [vehicle["servo"]["port"], link["fcu_url"].rsplit(":", 1)[0]]
+    paths = [link["fcu_url"].rsplit(":", 1)[0]]
+    if "servo" in vehicle:
+        paths.append(vehicle["servo"]["port"])
     if "camera" in vehicle:
         device = vehicle["camera"]["device"]
         paths.append("/dev/video%d" % device if type(device) is int else device)
@@ -123,6 +125,11 @@ def load_site(path, local_name=None):
     check_team(team)
     cfg = mission_settings(folder/"mission.yaml", physical=True)
     vision = cfg["vision_enabled"]
+    precision = load_precision(folder/"precision.yaml")
+    landing = precision["landing"]
+    cfg["drop_enabled"] = drop = precision["drop"]["enabled"]
+    if abs(landing["pad_z_m"]) > .30:
+        raise ValueError("Home pad_z_m must be within 0.30 m of the takeoff map origin")
     routes, controls, connections, hardware_ids = {}, {}, {}, {}
     for name in NAMES:
         peer = local_name is not None and local_name != name
@@ -130,20 +137,19 @@ def load_site(path, local_name=None):
         if not peer and not profile.is_dir():
             raise ValueError("请核对 team.yaml 的 %s.base_vehicle，缺少目录 %s" % (name, profile))
         vehicle = load_vehicle(folder/name/"vehicle.yaml", "physical", base_vehicle=profile, peer=peer,
-                               vision_enabled=vision)
+                               vision_enabled=vision, drop_enabled=drop)
         fence = None
         if not peer:
             connections[name] = _device_settings(profile, vehicle)
             controls[name] = load_yaml(profile/"control.yaml")
             check_controller(controls[name])
             fence = controls[name]["geofence"]
-            local = _digest(profile, ("vehicle.yaml", "mavros.yaml", "control.yaml", "servo/servo.yaml",
-                                      "mapping.yaml", "lidar.json"))
+            files = ["vehicle.yaml", "mavros.yaml", "control.yaml"]
+            if drop:
+                files.append("servo/servo.yaml")
+            local = _digest(profile, files + ["mapping.yaml", "lidar.json"])
             hardware_ids[name] = local + ("_"+vehicle["camera"]["digest"] if vision else "_no_camera")
-        routes[name] = make_route(name, cfg[name], vehicle, fence, vision_enabled=vision)
-        landing = load_precision(folder/"precision.yaml", vehicle)["landing"]
-        if abs(landing["pad_z_m"]) > .30:
-            raise ValueError("Home pad_z_m must be within 0.30 m of the takeoff map origin")
+        routes[name] = make_route(name, cfg[name], vehicle, fence, vision_enabled=vision, drop_enabled=drop)
         if not peer:
             check_approach(routes[name], landing, fence, return_after_delivery=cfg["return_after_delivery"],
                            vision_enabled=vision)

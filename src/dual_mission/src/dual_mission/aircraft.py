@@ -131,7 +131,8 @@ class GroundLink(Link):
         self.monitor_ground = False
         self.ground_fault = None
         self.delivery_fix = None
-        super().__init__(route.vehicle["environment"], route.vehicle["servo"], vision_enabled=cfg["vision_enabled"])
+        super().__init__(route.vehicle["environment"], route.vehicle.get("servo"),
+                         vision_enabled=cfg["vision_enabled"])
         self.subscribe("/mavros/extended_state", ExtendedState, self._extended)
         self.sync.link = self
 
@@ -188,7 +189,7 @@ class GroundLink(Link):
             if dxy > .18:
                 return "Return airframe outside departure radius: dxy=%.4fm" % dxy
         if target:
-            outlet = self.cfg.get("vision_enabled", True)
+            outlet = self.cfg.get("drop_enabled", True) and self.cfg.get("vision_enabled", True)
             position = pose.xyz + pose.rotation @ self.servo["position_flu_m"] if outlet else pose.xyz
             dxy = distance(position, self.delivery_fix.pad_xy)
             if dxy > self.cfg["ground_xy_m"]:
@@ -260,20 +261,23 @@ class Aircraft(GroundLink):
             raise StopMission("Unexpected velocity publisher")
         for topic in ("uav_ctrl/cmd_pose", "uav_ctrl/cmd_pose_ref", "uav_ctrl/goal_heartbeat",
                       "precision/enable_vision", "uav_servo/command"):
-            if pubs.get(ns+topic) != [pilot] or pubs.get("/"+topic):
+            expected = [] if topic == "uav_servo/command" and not self.servo else [pilot]
+            if pubs.get(ns+topic, []) != expected or pubs.get("/"+topic):
                 raise StopMission("Wrong pilot on "+topic)
         for topic, source in (("uav_ctrl/state", node), ("mavros/setpoint_raw/local", node),
                               ("mavros/state", ns+"mavros"), ("mavros/extended_state", ns+"mavros"),
                               ("mavros/sys_status", ns+"mavros"),
                               ("uav_servo/ack", "/recorder"),
                               ("camera/rgb/image_raw", "/gazebo"), ("camera/rgb/camera_info", "/gazebo")):
+            if not self.servo and topic == "uav_servo/ack":
+                continue
             if not self.vision_enabled and topic.startswith("camera/"):
                 continue
             if pubs.get(ns+topic) != [source]:
                 raise StopMission("Unexpected publisher on "+ns+topic)
         if self.vision_enabled and pubs.get(ns+"precision/target") != [ns+"vision"]:
             raise StopMission("Expected local vision on "+ns+"precision/target")
-        if subs.get(ns+"uav_servo/command") != ["/recorder"]:
+        if self.servo and subs.get(ns+"uav_servo/command") != ["/recorder"]:
             raise StopMission("Expected isolated simulated servo")
         for service in ("mavros/cmd/arming", "mavros/set_mode", "mavros/cmd/land"):
             if services.get(ns+service) != [ns+"mavros"]:
@@ -312,7 +316,7 @@ class Aircraft(GroundLink):
         self.ctrl.check()
         self.ground_check(returning, "WAIT_OFFBOARD")
         if not self.connected():
-            raise StopMission("Missing camera, servo or controller before arm")
+            raise StopMission("Missing configured peripheral or controller before arm")
         if self.offboard_at is None or self.fcu_state().mode != "OFFBOARD":
             return False
         status = self.get("system_status", .65)

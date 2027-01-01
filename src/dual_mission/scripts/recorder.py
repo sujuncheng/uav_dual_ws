@@ -48,7 +48,8 @@ class Recorder:
         self.acks = {}
         for n in NAMES:
             ns = "/"+n+"/"
-            self.acks[n] = rospy.Publisher(ns+"uav_servo/ack", Int32, queue_size=3)
+            if cfg["drop_enabled"]:
+                self.acks[n] = rospy.Publisher(ns+"uav_servo/ack", Int32, queue_size=3)
             for topic, kind, key in (("mavros/state", State, "fcu"), ("mavros/extended_state", ExtendedState, "ground"),
                                      ("arm_sent_at", Time, "arm_request"), ("uav_ctrl/state", String, "controller"), ("precision/phase", String, "phase"),
                                      ("precision/enable_vision", Bool, "vision"), ("uav_ctrl/cmd_pose", PoseStamped, "goal"),
@@ -56,6 +57,8 @@ class Recorder:
                                      ("uav_ctrl/cmd_pose_ref", PoseStamped, "reference"),
                                      ("precision/pad_map", PointStamped, "pad"),
                                      ("uav_servo/command", Int32MultiArray, "servo")):
+                if key == "servo" and not cfg["drop_enabled"]:
+                    continue
                 self.subs.append(rospy.Subscriber(ns+topic, kind, self.callback, callback_args=(n, key),
                                                   queue_size=10, tcp_nodelay=True))
             if not cfg["vision_enabled"]:

@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 import rosgraph
 import rospkg
 
-from precision_mission.config import load_precision, load_vehicle
+from precision_mission.config import check_clearance, load_precision, load_vehicle
 
 
 def main():
@@ -20,11 +20,16 @@ def main():
     parser.add_argument("vehicle")
     parser.add_argument("precision")
     args = parser.parse_args()
-    vehicle = load_vehicle(args.vehicle, "physical", base_vehicle=args.base_vehicle, vision_enabled=not args.servo_only)
-    load_precision(args.precision, vehicle)
+    cfg = load_precision(args.precision)
+    drop = cfg["drop"]["enabled"]
+    if args.servo_only and not drop:
+        return
+    vehicle = load_vehicle(args.vehicle, "physical", base_vehicle=args.base_vehicle,
+                           vision_enabled=not args.servo_only, drop_enabled=drop)
+    check_clearance(vehicle, cfg["landing"])
     cam = vehicle.get("camera")
     packages = rospkg.RosPack()
-    required = ["uav_servo", "rosserial_python"]
+    required = ["uav_servo", "rosserial_python"] if drop else []
     if cam:
         required.extend(["uav_cam", "precision_vision"])
     for package in required:
@@ -40,7 +45,7 @@ def main():
             or master.getParam("/uav_ctrl_node/if_physical") is not True):
         raise SystemExit("Expected an existing physical platform")
     pubs = dict(master.getSystemState()[0])
-    topics = ["/uav_servo/ack"]
+    topics = ["/uav_servo/ack"] if drop else []
     if cam:
         topics.extend([cam["image_topic"], cam["info_topic"], "/precision/target"])
     for topic in topics:
@@ -48,7 +53,7 @@ def main():
             raise SystemExit("Already running: " + topic)
     settings = dict(vehicle_file=str(Path(args.vehicle).resolve()),
                     base_vehicle=str(args.base_vehicle.resolve()),
-                    vision_enabled=str(not args.servo_only).lower())
+                    vision_enabled=str(not args.servo_only).lower(), drop_enabled=str(drop).lower())
     os.execvp("roslaunch", ["roslaunch", "--wait", "precision_bringup", "peripherals.launch"]
               + ["%s:=%s" % (k, v) for k, v in settings.items()])
 

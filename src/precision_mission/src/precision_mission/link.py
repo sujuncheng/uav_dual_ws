@@ -358,6 +358,8 @@ class Link:
             self.ack.set()
 
     def write_servo(self, opened, check, pending_check=None):
+        if not self.servo:
+            raise StopMission("Servo commands disabled for this mission")
         if not self.servo_pub.get_num_connections() or not self.ack_sub.get_num_connections():
             raise StopMission("Servo bridge unavailable")
         angles = servo_angles(self.servo, opened)

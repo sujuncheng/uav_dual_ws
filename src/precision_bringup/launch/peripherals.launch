@@ -3,10 +3,11 @@
   <arg name="vehicle_file"/>
   <arg name="base_vehicle"/>
   <arg name="vision_enabled" default="true"/>
+  <arg name="drop_enabled" default="true"/>
   <include if="$(arg vision_enabled)" file="$(find uav_cam)/launch/camera.launch">
     <arg name="vehicle" value="$(arg base_vehicle)"/>
   </include>
-  <include file="$(find uav_servo)/launch/servo.launch">
+  <include if="$(arg drop_enabled)" file="$(find uav_servo)/launch/servo.launch">
     <arg name="vehicle" value="$(arg base_vehicle)"/>
   </include>
   <include if="$(arg vision_enabled)" file="$(find precision_vision)/launch/vision.launch">

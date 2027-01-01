@@ -12,7 +12,9 @@ class Barrier:
     def __init__(self, cfg, routes, run_id, now, wall, *, landing_radius=None):
         self.cfg, self.routes, self.run_id = cfg, routes, run_id
         self.landing_radius = landing_radius
-        self.steps = stages(routes[NAMES[0]], return_after_delivery=cfg["return_after_delivery"])
+        self.drop_enabled = cfg.get("drop_enabled", True)
+        self.steps = stages(routes[NAMES[0]], return_after_delivery=cfg["return_after_delivery"],
+                            drop_enabled=self.drop_enabled)
         self.physical = "MANUAL_OUT" in self.steps
         self.step = 0
         self.reports = {}
@@ -86,7 +88,7 @@ class Barrier:
     def _hold_time(self):
         if self.stage.startswith(("OUT_", "BACK_")):
             return self.cfg["hold_s"]
-        if self.stage == "LAND_TARGET":
+        if self.stage == "LAND_TARGET" and self.drop_enabled:
             return self.cfg["post_disarm_delay_s"]
         if self.stage == "RELEASE":
             return self.cfg["open_s"]
@@ -149,7 +151,8 @@ class Barrier:
                 raise Abort(str(exc)) from exc
         if self.together is None:
             self.together = now
-            if self.stage == "RELEASE":
+            # With no actuator, start the return delay at joint grounded/disarmed readiness.
+            if self.stage == ("RELEASE" if self.drop_enabled else "LAND_TARGET"):
                 self.released = now
         if now-self.together < self._hold_time():
             return False
@@ -157,7 +160,7 @@ class Barrier:
         # delivery delay. Do not leave them waiting in OFFBOARD for minutes.
         if self.physical and self.stage == "RESTART":
             if self.released is None:
-                raise Abort("Return without joint release acknowledgement")
+                raise Abort("Return without joint ground confirmation")
             if now < self.released+self.cfg["relaunch_delay_s"]:
                 return False
         # Propose the time in advance, so a normal handshake fits inside the configured delay.

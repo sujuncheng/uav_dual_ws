@@ -110,7 +110,7 @@ def verify_approach(run, name, route, landing, sim, mine, start, *, target, visi
                 name+" aircraft not aligned at yaw release")
     floor = xyz[2]+landing["handoff_height_m"]
     aim = xyz[:2]
-    if target and vision:
+    if target and vision and "servo" in route.vehicle:
         dx, dy = route.vehicle["servo"]["position_flu_m"][:2]
         a = math.radians(heading)
         aim = [xyz[0]-dx*math.cos(a)+dy*math.sin(a), xyz[1]-dx*math.sin(a)-dy*math.cos(a)]
@@ -146,7 +146,8 @@ def verify(run):
     simulation = load_yaml(run/"simulation.yaml")
     returning = cfg["return_after_delivery"]
     vision = cfg["vision_enabled"]
-    sequence = stages(routes["uav1"], return_after_delivery=returning)
+    drop = cfg["drop_enabled"]
+    sequence = stages(routes["uav1"], return_after_delivery=returning, drop_enabled=drop)
     begins = [e for e in events if e["event"] == "BEGIN"]
     require([e["stage"] for e in begins] == sequence and events[-1]["event"] == "DONE",
             "unexpected stage sequence")
@@ -170,8 +171,9 @@ def verify(run):
         joints[stage] = ready
     closest = min(math.hypot(float(r["x1"])-float(r["x2"]), float(r["y1"])-float(r["y2"])) for r in trace)
     require(closest >= cfg["min_separation_m"], "minimum distance breached")
-    release_confirmed = max(v["t"] for v in joints["RELEASE"].values())
-    results = dict(vision_enabled=vision, minimum_separation_m=closest, release_confirmed_s=release_confirmed,
+    delay_start = max(v["t"] for v in joints["RELEASE" if drop else "LAND_TARGET"].values())
+    results = dict(vision_enabled=vision, drop_enabled=drop, minimum_separation_m=closest,
+                   release_confirmed_s=delay_start if drop else None,
                    return_after_delivery=returning, requested_wait_s=cfg["relaunch_delay_s"] if returning else None,
                    vehicles={})
     for i, name in enumerate(NAMES, 1):
@@ -204,21 +206,29 @@ def verify(run):
                     and abs(math.remainder(point["yaw"]-math.radians(goal[3]), math.tau)) < 1.e-6,
                     name+" route mismatch at "+order)
         servos = records("servo")
-        require(len(servos) == 3 and [s["opened"] for s in servos] == [False, True, False] and
-                all(s["ack"] and s["source"] == "/"+name+"/pilot" and
-                    s["command"][1:] == servo_angles(route.vehicle["servo"], s["opened"]) for s in servos),
-                name+" incorrect servo order/ack")
-        release = servos[1]
-        st = release["state"]
-        require(st["controller"] == "LANDED" and st["fcu"][:2] == [True, False] and st["ground"] == 1
-                and release["truth"][2] < .09, name+" release without grounded disarm")
-        require(release["t"] >= max(v["t"] for v in joints["LAND_TARGET"].values())+
-                cfg["post_disarm_delay_s"]-.01, "premature opening")
-        require(servos[2]["t"]-release["t"] >= cfg["open_s"]-.01, "premature close")
-        x, y, _, a = release["truth"]
-        dx, dy = route.vehicle["servo"]["position_flu_m"][:2]
-        outlet = (x+dx*math.cos(a)-dy*math.sin(a), y+dx*math.sin(a)+dy*math.cos(a))
-        delivery_error = distance(outlet if vision else (x, y), route.field(route.target))
+        if drop:
+            require(len(servos) == 3 and [s["opened"] for s in servos] == [False, True, False] and
+                    all(s["ack"] and s["source"] == "/"+name+"/pilot" and
+                        s["command"][1:] == servo_angles(route.vehicle["servo"], s["opened"]) for s in servos),
+                    name+" incorrect servo order/ack")
+            release = servos[1]
+            st = release["state"]
+            require(st["controller"] == "LANDED" and st["fcu"][:2] == [True, False] and st["ground"] == 1
+                    and release["truth"][2] < .09, name+" release without grounded disarm")
+            require(release["t"] >= max(v["t"] for v in joints["LAND_TARGET"].values())+
+                    cfg["post_disarm_delay_s"]-.01, "premature opening")
+            require(servos[2]["t"]-release["t"] >= cfg["open_s"]-.01, "premature close")
+            x, y, _, a = release["truth"]
+            dx, dy = route.vehicle["servo"]["position_flu_m"][:2]
+            outlet = (x+dx*math.cos(a)-dy*math.sin(a), y+dx*math.sin(a)+dy*math.cos(a))
+            measured = outlet if vision else (x, y)
+        else:
+            phases = records("phase")
+            require(not servos and not any(v["value"] in ("INIT_CLOSED", "RELEASE", "CLOSE") for v in phases),
+                    name+" unexpected servo action")
+            locked = next(v for v in phases if v["value"] == "TARGET_LOCKED")
+            measured = locked["truth"][:2]
+        delivery_error = distance(measured, route.field(route.target))
         require(delivery_error <= cfg["ground_xy_m"], name+" ground truth delivery error")
         controllers = [v for v in records("controller") if v["value"] == "LANDED"]
         flights = []
@@ -228,8 +238,12 @@ def verify(run):
         count = 2 if returning else 1
         require([v for t, v in flights] == [False]+[True, False]*count and len(controllers) == count,
                 name+" unexpected flight or disarm count")
-        require(flights[2][0] <= release["t"] < servos[2]["t"] < (flights[3][0] if returning else start["COMPLETE"]),
-                "actuator command outside the locked interval")
+        if drop:
+            require(flights[2][0] <= release["t"] < servos[2]["t"] < (flights[3][0] if returning else start["COMPLETE"]),
+                    "actuator command outside the locked interval")
+        else:
+            require(flights[2][0] <= locked["t"] < (flights[3][0] if returning else start["COMPLETE"]),
+                    name+" target lock outside the disarmed interval")
         arms = [e["value"]*1.e-9 for e in records("arm_request")]
         require(len(arms) == count, name+" unexpected number of arm requests")
         for when, stage in zip(arms, ("ARM_OUT", "ARM_BACK")):
@@ -241,14 +255,14 @@ def verify(run):
             require(-.001 <= when-scheduled <= .10, "missed scheduled arm time")
         require(float(trace[-1]["z"+str(i)]) < .09 and records("ground")[-1]["value"] == 1, name+" final landing")
         if returning:
-            require(arms[1] >= release_confirmed+cfg["relaunch_delay_s"]-.01, "relaunch delay not respected")
+            require(arms[1] >= delay_start+cfg["relaunch_delay_s"]-.01, "relaunch delay not respected")
             final_xy = tuple(float(trace[-1][k+str(i)]) for k in "xy")
             home_info["home_error_m"] = distance(final_xy, route.field(simulation[name]["pad_xy_m"]) if vision else route.origin)
             require(home_info["home_error_m"] < .08, name+" final home position")
-            home_info["wait_until_rearm_s"] = arms[1]-release_confirmed
+            home_info["wait_until_rearm_s"] = arms[1]-delay_start
         lifts = [next(float(r["t"]) for r in trace if float(r["t"]) >= t and float(r["z"+str(i)]) > .15)
                  for t in arms]
-        results["vehicles"][name] = dict(goals=len(points), release_s=release["t"],
+        results["vehicles"][name] = dict(goals=len(points), release_s=release["t"] if drop else None,
                                          arm_request_s=arms, armed_feedback_s=[t for t, armed in flights if armed],
                                          liftoff_s=lifts, delivery_error_m=delivery_error,
                                          target_approach=target_info, final_disarmed=True, **home_info)

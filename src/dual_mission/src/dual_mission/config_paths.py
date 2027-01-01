@@ -133,7 +133,7 @@ def physical_mission(source):
             "# 航点为 [x, y, z, yaw_deg]，单位为米和度。开启视觉时 target 的 XY 是投放码板预期中心。\n"
             "# 首点在本机原点正上方。两机航点数量相同，返航由任务程序自动倒序。\n"
             + "# 首飞由飞手确认。return_after_delivery 为 true 时，双机投放并闭合后自动解锁返航。\n"
-            + "# 设为 false 时，两机在 target 落地锁桨、投放并闭合后结束，不再起飞。\n"
+            + "# 设为 false 时，完成目标点地面流程后结束。无舵机时设置 precision.yaml 的 drop.enabled 为 false。\n"
             + "# vision_enabled 为 false 时不启用相机和识别。机体对准 target XY 或本机 (0,0)，不补偿投放口。\n"
             + "# 投放点与起点的板面 map Z 分别取 precision.yaml 中的 target_pad_z_m 与 pad_z_m。\n"
             + "# manual_takeoff 仅用于 MANUAL_OUT，限制水平偏移、起飞过渡的最高 map Z 和三轴合速度。\n"

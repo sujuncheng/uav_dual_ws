@@ -102,12 +102,13 @@ const colors=['--one','--two'], start=samples[0][0], end=samples.at(-1)[0], time
 const css=name=>getComputedStyle(document.documentElement).getPropertyValue(name).trim();
 const ready=stage=>gates.filter(e=>e[1]===stage&&e[2]==='READY').map(e=>e[0]);
 const begins=stage=>gates.find(e=>e[1]===stage&&e[2]==='BEGIN')[0];
-const arming=data.returning?Math.max(...flights.map(f=>f.metrics.arm_request_s[1])):null, release=Math.max(...ready('RELEASE'));
+const arming=data.returning?Math.max(...flights.map(f=>f.metrics.arm_request_s[1])):null, release=Math.max(...ready(data.drop?'RELEASE':'LAND_TARGET'));
 const phases={PREPARE:'起飞准备',PREPARE_OUT:'检查连接',INIT_CLOSED:'初始化舵机',OFFBOARD_OUT:'进入外部控制',
  SYNC_OUT:'确认起飞时刻',SYNC_BACK:'确认返航时刻',ARM_OUT:'首次解锁',ACQUIRE_TARGET:'投放点视觉定位',LAND_TARGET:'目标点降落',TARGET_LOCKED:'目标点已锁桨',RELEASE:'地面投放',CLOSE:'关闭投放口',
  RESTART:'准备返航',PREPARE_BACK:'准备返航',OFFBOARD_BACK:'等待再次解锁',ARM_BACK:'再次解锁',
  ACQUIRE:'视觉定位',COARSE:'等高粗调',FINE_SAMPLE:'悬停精定位',PAD_LOCKED:'落点已锁定',VISUAL_LAND:'固定落点降落',ALIGN:'水平与航向校位',DESCEND:'缓慢下降',
  HOLD:'暂停并保持位置',SETTLE:'移交前悬停',HANDOFF:'移交飞控',LAND_HOME:'起点降落',HOME_LOCKED:'起点已锁桨',COMPLETE:'任务完成'};
+if(!data.drop)phases.ACQUIRE_TARGET='目标点视觉定位';
 if(!data.vision)Object.assign(phases,{ACQUIRE_TARGET:'确认目标坐标',ACQUIRE:'确认起点坐标'});
 const label=s=>phases[s]||(s||'').replace('OUT_','去程 · 航点 ').replace('BACK_','返程 · 航点 ');
 const units=flights.map((f,i)=>{
@@ -119,7 +120,7 @@ const units=flights.map((f,i)=>{
 });
 const errors=flights.map(f=>(100*(data.returning?f.metrics.home_error_m:f.metrics.delivery_error_m)).toFixed(2)).join(' / ');
 const finish=data.returning?(data.vision?'最终距板心 ':'最终距起点 ')+errors+' cm':
- (data.vision?'投放口距目标板心 ':'机体距目标点 ')+errors+' cm，投放后结束';
+ (data.drop&&data.vision?'投放口距目标板心 ':'机体距目标点 ')+errors+' cm，任务结束';
 const skew=key=>Math.round(1000*Math.abs(flights[0].metrics[key][1]-flights[1].metrics[key][1]));
 $('summary').textContent='最小水平间距 '+data.closest.toFixed(2)+' m　·　'+(data.returning?'返程解锁请求相差 '+skew('arm_request_s')+
  ' ms　·　飞控确认相差 '+skew('armed_feedback_s')+' ms　·　离地相差 '+skew('liftoff_s')+' ms（高度超过 0.15 m）　·　':'')+finish;
@@ -203,9 +204,9 @@ function render(){
   const alone=waiting.indexOf(true);
   detail=waiting.every(Boolean)?'两机均已到位，共同保持 '+data.hold+' 秒。':
       alone>=0?(alone+1)+' 号机已到位，等待 '+(2-alone)+' 号机到达自己的航点。':'两机各自飞往本段终点，双机到齐后统一放行。';
- }else if(stage==='LAND_TARGET')detail=data.vision?'两机按各自锁定的板心校位缓降，落地锁桨后确认投放口位置。':'两机对准各自的目标坐标，按目标平台高度缓降。';
+ }else if(stage==='LAND_TARGET')detail=data.vision&&data.drop?'两机按各自锁定的板心校位缓降，落地锁桨后确认投放口位置。':'两机对准各自的目标坐标，按目标平台高度缓降。';
  else if(['RELEASE','CLOSE','RESTART','OFFBOARD_BACK','SYNC_BACK','ARM_BACK'].includes(stage)){
-  detail=t<release?'等待两机确认舵机打开。':!data.returning?'两机均已确认投放，闭合投放口后结束任务。':'两机均已确认投放，最短等待 '+data.delay+' 秒。'+
+  detail=!data.drop?'两机已落地锁桨，正在准备返航。':t<release?'等待两机确认舵机打开。':!data.returning?'两机均已确认投放，闭合投放口后结束任务。':'两机均已确认投放，最短等待 '+data.delay+' 秒。'+
    (t<arming?'已过 '+(t-release).toFixed(2)+' 秒。':'已发送返程解锁请求。');
  }else if(stage==='ACQUIRE'||stage==='ACQUIRE_TARGET')detail=data.vision?'两机各自等高靠近板心，再用新帧和拍摄时的飞控位姿解算固定落点。':'已关闭识别，按配置锁定落点和板面高度，等待双方准备完成。';
  else if(stage==='VISUAL_LAND')detail='两机跟踪本机地图位置参考，校位、缓降后各自移交飞控。';
@@ -219,7 +220,7 @@ function render(){
   phase.textContent=waypoint&&waiting[k]?'已到位':label(state.phase||stage);
   arm.textContent=state.fcu?(state.fcu[1]?'已解锁':'已锁桨')+' · '+(state.ground===1?'在地面':state.ground===2?'空中':state.ground===3?'起飞中':state.ground===4?'降落中':'确认中'):'等待连接';
   z.textContent=row[k*3+3].toFixed(3)+' m';
-  servo.textContent=state.servo?(state.servo[0]?'打开':'闭合')+' · '+state.servo[1]+'°':'待初始化';
+  servo.textContent=!data.drop?'未启用':state.servo?(state.servo[0]?'打开':'闭合')+' · '+state.servo[1]+'°':'待初始化';
   camera.textContent=state.vision?'已开启':'已关闭';
  });
  drawPlan(i); drawAlt(t);
@@ -240,7 +241,7 @@ $('play').onclick=()=>{
 };
 time.oninput=()=>jump(time.value);
 const example=Math.min(...ready('OUT_2'));
-const stamps=[['起飞',start],['航点等待',example],['目标降落',begins('LAND_TARGET')],['落地投放',release]];
+const stamps=[['起飞',start],['航点等待',example],['目标降落',begins('LAND_TARGET')],[data.drop?'落地投放':'目标点锁桨',release]];
 if(data.returning)stamps.push(['再次解锁',arming],['原路返回',begins('BACK_'+flights[0].goals.length)],['起点降落',begins('VISUAL_LAND')]);
 stamps.push(['完成',end]);
 stamps.forEach(([title,t])=>{

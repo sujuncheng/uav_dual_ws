@@ -30,21 +30,27 @@ def vector(data, name, count, limit):
     return np.asarray([number(item, name, -limit, limit) for item in data])
 
 
-def load_vehicle(path, environment, *, base_vehicle=None, peer=False, vision_enabled=True):
-    if environment == "physical" and not vision_enabled:
+def load_vehicle(path, environment, *, base_vehicle=None, peer=False, vision_enabled=True, drop_enabled=True):
+    if environment == "physical":
         data = dict(environment=environment)
-        if not peer:
+        if not peer and drop_enabled:
+            if not base_vehicle:
+                raise ValueError("Physical servo requires a base_vehicle directory")
             from uav_servo.configuration import load_servo_config
             data["servo"] = load_servo_config(base_vehicle)
-        return data
-    data = load_yaml(path)
-    if environment == "physical":
-        fields(data, "board", str(path)+"（实机硬件请在 base_vehicle 中设置）")
-        data["environment"] = environment
-    elif environment == "sim" and data.get("environment") == "sim":
-        fields(data, "environment board servo camera simulation", "simulated vehicle")
+        if not vision_enabled:
+            return data
+        board = load_yaml(path)
+        fields(board, "board", str(path)+"（实机硬件请在 base_vehicle 中设置）")
+        data.update(board)
     else:
-        raise ValueError("Vehicle environment does not match requested platform")
+        data = load_yaml(path)
+        if environment != "sim" or data.get("environment") != "sim":
+            raise ValueError("Vehicle environment does not match requested platform")
+        if not drop_enabled:
+            data.pop("servo", None)
+        fields(data, "environment board camera simulation" + (" servo" if drop_enabled else ""),
+               "simulated vehicle")
     Board(**data["board"])
     if environment == "sim":
         camera = data["camera"]
@@ -56,8 +62,9 @@ def load_vehicle(path, environment, *, base_vehicle=None, peer=False, vision_ena
         number(camera["fps"], "camera fps", 5, 120)
         calibration = (Path(path).resolve().parent / Path(camera["calibration_file"]).expanduser()).resolve()
         camera["calibration_file"] = str(calibration)
-        from uav_servo.configuration import validate_servo
-        validate_servo(data["servo"], simulated=True)
+        if drop_enabled:
+            from uav_servo.configuration import validate_servo
+            validate_servo(data["servo"], simulated=True)
         model = Camera.from_yaml(calibration)
         raw = load_yaml(calibration)
         for name, count in [("rectification_matrix", 9), ("projection_matrix", 12)]:
@@ -68,9 +75,7 @@ def load_vehicle(path, environment, *, base_vehicle=None, peer=False, vision_ena
     else:
         if not base_vehicle:
             raise ValueError("Physical camera requires a base_vehicle directory")
-        from uav_servo.configuration import load_servo_config
         camera = data["camera"] = base_camera(base_vehicle)
-        data["servo"] = load_servo_config(base_vehicle)
     if camera:
         vector(camera["position_flu_m"], "camera position_flu_m", 3, 2)
         if camera_rotation(camera)[2, 2] > -0.65:
@@ -85,7 +90,7 @@ def load_vehicle(path, environment, *, base_vehicle=None, peer=False, vision_ena
     return data
 
 
-def load_precision(path, vehicle):
+def load_precision(path, vehicle=None):
     """Dual routes and the ground release sequence live exclusively in dual_mission."""
     data = load_yaml(path)
     if "waypoints" in data:
@@ -97,8 +102,8 @@ def load_precision(path, vehicle):
     else:
         fields(data, "drop landing", "precision")
         fields(data["drop"], "enabled", "drop")
-    if data["drop"]["enabled"] is not True:
-        raise ValueError("Dual ground delivery requires drop.enabled to be true")
+    if type(data["drop"]["enabled"]) is not bool:
+        raise ValueError("drop.enabled must be a YAML boolean")
     landing = data["landing"]
     # Old physical profiles used a velocity PI loop and held their existing heading.
     for old in ("loss_timeout_s", "kp_xy", "ki_xy", "damping_xy"):
@@ -148,10 +153,15 @@ def load_precision(path, vehicle):
     number(landing["max_pose_skew_s"], "max_pose_skew_s", .005, .1)
     if not landing["align_m"] < landing["pause_m"] < landing["max_radius_m"]:
         raise ValueError("Check alignment thresholds and radius")
+    if vehicle is not None:
+        check_clearance(vehicle, landing)
+    return {"drop": {"enabled": data["drop"]["enabled"]}, "landing": landing}
+
+
+def check_clearance(vehicle, landing):
     if ("camera" in vehicle and
             landing["handoff_height_m"] + vehicle["camera"]["position_flu_m"][2] <= 0.10):
         raise ValueError("Need clearance for the camera at handoff")
-    return {"drop": {"enabled": True}, "landing": landing}
 
 
 def approach_settings(landing, *, target):

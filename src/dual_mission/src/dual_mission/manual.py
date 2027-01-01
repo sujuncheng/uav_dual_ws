@@ -146,11 +146,11 @@ class PhysicalPilot(RoundTrip):
     def launch(self, returning):
         io = self.link
         if returning:
-            if self.sync.stage != "RESTART" or not (self.landed and self.drop_attempted and self.delivery_complete):
-                raise StopMission("Return without a completed ground delivery")
+            if self.sync.stage != "RESTART" or not (self.landed and self.delivery_complete):
+                raise StopMission("Return without completed target ground phase")
             io.ground_check(True, "LANDED")
             io.phase("REPLACE_CONTROLLER")
-            rospy.logwarn("两机投放及闭合回执齐全。正在更换控制器，检查通过后自动解锁返航。请勿靠近或手动解锁。")
+            rospy.logwarn("目标点地面流程已完成。正在更换控制器，检查通过后自动解锁返航。请勿靠近或手动解锁。")
             io.goal = None
             self.requested_land = self.landed = False
         else:
@@ -175,7 +175,7 @@ class PhysicalPilot(RoundTrip):
                 raise StopMission("Timed out waiting for a healthy physical controller")
             time.sleep(.025)
 
-        if not returning:
+        if not returning and io.cfg.get("drop_enabled", True):
             io.phase("INIT_CLOSED")
             io.write_servo(False, lambda: io.ground_check(False, "WAIT_OFFBOARD"))
 
@@ -198,8 +198,8 @@ class PhysicalPilot(RoundTrip):
         rospy.logwarn("[%s] MANUAL_OUT 两位飞手分别确认首次解锁与 OFFBOARD，请勿手动拉升或横移。"
                       "双机 HOVER 后先飞垂直首点。交接上限 XY %.2f m，Z %.2f m，速度 %.2f m/s。"
                       "%s", self.sync.name, limits["max_xy_m"], limits["max_z_m"], limits["max_speed_mps"],
-                      "投放后将自动解锁返航，无需二次操作。" if io.cfg["return_after_delivery"] else
-                      "投放并闭合后在目标点结束，不再起飞。")
+                      "目标点地面流程完成后将自动解锁返航，无需二次操作。" if io.cfg["return_after_delivery"] else
+                      "目标点地面流程完成后结束，不再起飞。")
         self.sync.wait("MANUAL_OUT", io.manual_ready)
 
 

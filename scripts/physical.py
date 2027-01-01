@@ -88,16 +88,19 @@ def main():
                   camera["image_topic"], camera["info_topic"], camera["digest"]))
         if aircraft in site.connections:
             link = site.connections[aircraft]
-            print("[base] %s fcu=%s system=%d servo=%s channel=%d control=%s" %
-                  (aircraft, link["fcu_url"], link["target_system_id"], route.vehicle["servo"]["port"],
-                   route.vehicle["servo"]["channel"], site.control_file(aircraft)))
+            servo = route.vehicle.get("servo")
+            device = "servo=%s channel=%d" % (servo["port"], servo["channel"]) if servo else "servo=off"
+            print("[base] %s fcu=%s system=%d %s control=%s" %
+                  (aircraft, link["fcu_url"], link["target_system_id"], device, site.control_file(aircraft)))
     print("[physical] profile=%s verified=%s" % (site.digest, site.cfg["physical_verified"]))
     returning = site.cfg["return_after_delivery"]
     if args.mode in ("validate", "start", "prepare") or args.pilot:
         print("[physical] vision_enabled=" + ("true  视觉识别降落" if site.cfg["vision_enabled"] else
                                                "false  使用配置坐标和板面高度，跳过相机及识别"))
-        print("[physical] return_after_delivery=" + ("true  投放闭合后自动解锁返航" if returning else
-                                                       "false  投放闭合后在目标点结束，不再起飞"))
+        print("[physical] drop.enabled=" + ("true  启用舵机投放" if site.cfg["drop_enabled"] else
+                                            "false  跳过舵机串口、初始化与投放"))
+        print("[physical] return_after_delivery=" + ("true  目标点地面流程完成后自动解锁返航" if returning else
+                                                       "false  在目标点结束，不再起飞"))
     if args.mode in ("validate", "start", "prepare"):
         arrival = site.cfg["waypoint_arrival"]
         print("[physical] Dual 三维距离和合速度 " + "  ".join(
@@ -123,9 +126,10 @@ def main():
         from dual_mission.recovery import recover
         return recover(site, name, inspect_only=args.mode == "status")
     if returning and (args.mode == "start" or args.pilot):
-        print("[physical] 首次起飞由飞手确认。投放闭合并通过双机检查后会自动解锁返航，"
-              "请保持投放区无人。返航首点高度 %.2f m，投放后最短等待 %.2f s。" %
-              (site.routes[name].target[2], site.cfg["relaunch_delay_s"]), flush=True)
+        trigger = "投放" if site.cfg["drop_enabled"] else "两机落地锁桨"
+        print("[physical] 首次起飞由飞手确认。目标点地面流程完成并通过双机检查后会自动解锁返航，"
+              "请保持目标区无人。返航首点高度 %.2f m，%s后最短等待 %.2f s。" %
+              (site.routes[name].target[2], trigger, site.cfg["relaunch_delay_s"]), flush=True)
     if args.mode in ("start", "prepare"):
         from dual_mission.deployment import deploy
         return deploy(site, name, prepare=args.mode == "prepare")
@@ -148,6 +152,9 @@ def component(args, site, name):
     if args.controller:
         start_controller(site, name, master)
     if args.peripherals:
+        if not (site.cfg["vision_enabled"] or site.cfg["drop_enabled"]):
+            print("[physical] 视觉和投放均已关闭，无需启动外设。")
+            return 0
         check_platform(site, name, peripherals=False)
         rospy.init_node("dual_peripheral_check", anonymous=True)
         check_idle(controller_only=True)

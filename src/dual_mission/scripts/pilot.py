@@ -18,15 +18,15 @@ class Pilot(RoundTrip):
         if returning:
             # Keep the estimator running. Only retire the terminal, one-flight controller.
             io.ground_check(True, "LANDED")
-            if not self.landed or not self.drop_attempted:
-                raise StopMission("Return without a confirmed delivery")
+            if not self.landed or not self.delivery_complete:
+                raise StopMission("Return without completed target ground phase")
             io.ctrl.stop(lambda: io.ground_check(True))
             io.ground_check(True)
             io.ctrl.start("back")
             self.requested_land = self.landed = False
             io.goal = None
         io.prepare(returning)
-        if not returning:
+        if not returning and io.cfg["drop_enabled"]:
             io.phase("INIT_CLOSED")
             io.write_servo(False, lambda: io.ground_check(False, "WAIT_OFFBOARD"))
         self.sync.wait("RESTART" if returning else "PREPARE",

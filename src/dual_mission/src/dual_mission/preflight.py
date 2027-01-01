@@ -39,7 +39,9 @@ def check_platform(site, name, peripherals=True, owner=None):
     if peripherals:
         vehicle = site.routes[name].vehicle
         topics = ()
-        sources["/uav_servo_serial"] = ("uav_servo/ack",)
+        drop = site.cfg["drop_enabled"]
+        if drop:
+            sources["/uav_servo_serial"] = ("uav_servo/ack",)
         if site.cfg["vision_enabled"]:
             cam = vehicle["camera"]
             topics = (cam["image_topic"], cam["info_topic"])
@@ -50,11 +52,12 @@ def check_platform(site, name, peripherals=True, owner=None):
                     or master.getParam("/precision_vision/camera_digest") != cam["digest"]
                     or master.getParam("/uav_cam_node") != cam["settings"]):
                 raise RuntimeError("Camera profile mismatch on "+name)
-        verify_graph("physical", site.master(name), False, params, pubs, owner, True, topics)
-        if subs.get("/uav_servo/command") != ["/uav_servo_serial"]:
-            raise RuntimeError("Expected only the local serial servo bridge")
-        if master.getParam("/uav_servo_serial") != vehicle["servo"]:
-            raise RuntimeError("Servo profile mismatch on "+name)
+        verify_graph("physical", site.master(name), False, params, pubs, owner, drop, topics)
+        if drop:
+            if subs.get("/uav_servo/command") != ["/uav_servo_serial"]:
+                raise RuntimeError("Expected only the local serial servo bridge")
+            if master.getParam("/uav_servo_serial") != vehicle["servo"]:
+                raise RuntimeError("Servo profile mismatch on "+name)
     for node, topics in sources.items():
         for topic in topics:
             if pubs.get("/"+topic) != [node]:
@@ -63,7 +66,8 @@ def check_platform(site, name, peripherals=True, owner=None):
         raise RuntimeError("Unexpected velocity publisher")
     for topic in ("uav_ctrl/cmd_pose", "uav_ctrl/cmd_pose_ref", "uav_ctrl/goal_heartbeat",
                   "precision/enable_vision", "uav_servo/command"):
-        if pubs.get("/"+topic, []) != ([owner] if owner else []):
+        active = topic != "uav_servo/command" or site.cfg["drop_enabled"]
+        if pubs.get("/"+topic, []) != ([owner] if owner and active else []):
             raise RuntimeError("Unexpected command ownership on /"+topic)
     for service in ("/mavros/set_mode", "/mavros/cmd/arming", "/mavros/cmd/land"):
         if services.get(service) != ["/mavros"]:

@@ -3,7 +3,8 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 
-from precision_mission.config import approach_settings, check_view, fields, load_precision, load_vehicle, vector
+from precision_mission.config import (approach_settings, check_clearance, check_view, fields,
+                                      load_precision, load_vehicle, vector)
 from precision_mission.geometry import body_xy
 from precision_mission.guard import check_reference_limits
 from precision_vision.model import load_yaml, number
@@ -55,6 +56,8 @@ def peripherals(entry, vehicle):
     camera = entry["camera_position_flu_m"]
     vector(camera, "camera_position_flu_m", 3, 2.)
     vehicle["camera"]["position_flu_m"] = list(camera)
+    if "servo" not in vehicle:
+        return
     servo = entry["servo"]
     fields(servo, "position_flu_m channel idle_deg closed_deg open_deg ack_timeout_s", "servo")
     vehicle["servo"].update(servo)
@@ -62,11 +65,12 @@ def peripherals(entry, vehicle):
     validate_servo(vehicle["servo"], simulated=True)
 
 
-def make_route(name, entry, vehicle, fence, *, vision_enabled=True):
+def make_route(name, entry, vehicle, fence, *, vision_enabled=True, drop_enabled=True):
     if vehicle["environment"] == "physical":
         fields(entry, "origin_xy_m waypoints target", name)
     else:
-        fields(entry, "origin_xy_m waypoints target camera_position_flu_m servo", name)
+        servo_field = " servo" if drop_enabled or "servo" in entry else ""
+        fields(entry, "origin_xy_m waypoints target camera_position_flu_m" + servo_field, name)
         peripherals(entry, vehicle)
     origin = tuple(vector(entry["origin_xy_m"], "origin_xy_m", 2, 100))
     points = validate_mission(entry["waypoints"])[0]
@@ -75,14 +79,14 @@ def make_route(name, entry, vehicle, fence, *, vision_enabled=True):
         raise ValueError(name + " must take off vertically at [0, 0]")
     if any(p[3] is None for p in points+[target]):
         raise ValueError("Each waypoint requires yaw_deg to retrace the same heading")
-    # In coordinate mode target XY already describes the desired airframe position.
-    if "servo" in vehicle:
-        xy = body_xy(target, target[3], vehicle["servo"]["position_flu_m"]) if vision_enabled else target[:2]
+    # Only visual delivery aligns the outlet. Otherwise the airframe aims at the centre.
+    if drop_enabled and "servo" not in vehicle and (fence is not None or vehicle["environment"] != "physical"):
+        raise ValueError("Missing local servo calibration")
+    if drop_enabled and vision_enabled and "servo" in vehicle:
+        xy = body_xy(target, target[3], vehicle["servo"]["position_flu_m"])
         points.append((*xy, *target[2:]))
     else:
-        # A peer's real endpoint is received from that aircraft before manual takeoff.
-        if fence is not None or vehicle["environment"] != "physical":
-            raise ValueError("Missing local servo calibration")
+        # A remote peer reports its own actual endpoint before takeoff.
         points.append(target)
     if fence is not None and not fence["enable"]:
         raise ValueError("Controller fence must be enabled")
@@ -212,7 +216,8 @@ def check_approach(route, landing, fence, *, return_after_delivery=True, vision_
     radius = landing["max_radius_m"] if vision_enabled else 0.
     if distance(route.outbound[-1], route.target) > radius:
         raise ValueError("Compensated delivery waypoint outside target landing area")
-    outlet = route.vehicle["servo"]["position_flu_m"]
+    check_clearance(route.vehicle, landing)
+    outlet = route.vehicle.get("servo", {}).get("position_flu_m")
     for label, point, offset in (("Home", route.outbound[0], None), ("Target", route.target, outlet)):
         target = label == "Target"
         if not target and not return_after_delivery:
@@ -243,12 +248,15 @@ def load_plan(mission_file, precision, controller_file):
     controller = load_yaml(controller_file)
     check_reference_limits(controller)
     fence = controller["geofence"]
+    precision_cfg = load_precision(root / "precision.yaml")
+    landing = precision_cfg["landing"]
+    cfg["drop_enabled"] = precision_cfg["drop"]["enabled"]
     routes = {}
     for name in NAMES:
-        vehicle = load_vehicle(root / "sim.yaml", "sim")
+        vehicle = load_vehicle(root / "sim.yaml", "sim", drop_enabled=cfg["drop_enabled"])
         vehicle["camera"]["frame_id"] = name + "/camera_optical_frame"
-        routes[name] = make_route(name, cfg[name], vehicle, fence, vision_enabled=cfg["vision_enabled"])
-        landing = load_precision(root / "precision.yaml", vehicle)["landing"]
+        routes[name] = make_route(name, cfg[name], vehicle, fence, vision_enabled=cfg["vision_enabled"],
+                                  drop_enabled=cfg["drop_enabled"])
         # A board location is solely a property of the world, never sent to a pilot.
         vehicle.pop("simulation")
         check_approach(routes[name], landing, fence, return_after_delivery=cfg["return_after_delivery"],
@@ -263,12 +271,14 @@ def load_run(run):
     return load_plan(run/"mission.yaml", run, run/"config/control.yaml")
 
 
-def stages(route, *, return_after_delivery=True):
+def stages(route, *, return_after_delivery=True, drop_enabled=True):
     n = len(route.outbound)
     out = (["MANUAL_OUT"] if route.vehicle["environment"] == "physical"
            else ["OFFBOARD_OUT", "SYNC_OUT", "ARM_OUT"])
     steps = (["PREPARE"] + out + ["OUT_%d" % i for i in range(1, n+1)] +
-             ["ACQUIRE_TARGET", "LAND_TARGET", "RELEASE", "CLOSE"])
+             ["ACQUIRE_TARGET", "LAND_TARGET"])
+    if drop_enabled:
+        steps += ["RELEASE", "CLOSE"]
     if return_after_delivery:
         steps += (["RESTART", "OFFBOARD_BACK", "SYNC_BACK", "ARM_BACK"] +
                   ["BACK_%d" % i for i in range(n, 0, -1)] + ["ACQUIRE", "VISUAL_LAND"])

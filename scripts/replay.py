@@ -49,7 +49,7 @@ def payload(run):
     if not data or gates[-1][2] != "DONE":
         raise ValueError("A complete, verified SITL session is required")
     return dict(flights=flights, gates=gates, samples=data, hold=cfg["hold_s"],
-                returning=cfg.get("return_after_delivery", True), vision=vision,
+                returning=cfg.get("return_after_delivery", True), vision=vision, drop=result.get("drop_enabled", True),
                 delay=cfg["relaunch_delay_s"], closest=result["minimum_separation_m"])
 
 
