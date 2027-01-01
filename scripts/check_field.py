@@ -25,9 +25,12 @@ def main(run, launch):
     rospy.init_node("check_field")
     master = rosgraph.Master(rospy.get_name())
     seen, subs, sources = {}, [], {}
-    channels = {"camera/rgb/camera_info": CameraInfo, "precision/camera_ready": Bool,
-                "mavros/state": State, "mavros/extended_state": ExtendedState,
+    vision = (run/"vision_enabled").read_text().strip() == "true"
+    channels = {"mavros/state": State, "mavros/extended_state": ExtendedState,
                 "mavros/local_position/pose": PoseStamped, "mavros/local_position/velocity_local": TwistStamped}
+    if vision:
+        channels.update({"camera/rgb/camera_info": CameraInfo, "precision/camera_ready": Bool})
+
     def save(msg, path):
         seen[path] = (time.monotonic(), msg)
 
@@ -38,8 +41,9 @@ def main(run, launch):
             subs.append(rospy.Subscriber(path, kind, save, callback_args=path, queue_size=1))
             sources[path] = ("/gazebo" if topic.startswith("camera/") else ns +
                              ("vision" if topic.startswith("precision/") else "mavros"))
-        sources[ns+"camera/rgb/image_raw"] = "/gazebo"
-        sources[ns+"precision/target"] = ns+"vision"
+        if vision:
+            sources[ns+"camera/rgb/image_raw"] = "/gazebo"
+            sources[ns+"precision/target"] = ns+"vision"
         if (rospy.get_param(ns+"mavros/target_system_id") != i+1 or
                 rospy.get_param(ns+"mavros/fcu_url") != "udp://:%d@127.0.0.1:%d" % (14540+i, 14580+i)):
             raise RuntimeError("Wrong PX4 instance at " + ns)
@@ -56,21 +60,24 @@ def main(run, launch):
             if len(data) != len(channels):
                 errors[name] = sorted(set(channels)-data.keys())
                 continue
-            camera, fcu = data["camera/rgb/camera_info"], data["mavros/state"]
+            fcu = data["mavros/state"]
             pose = data["mavros/local_position/pose"]
-            if (not data["precision/camera_ready"].data or not fcu.connected or fcu.armed or
+            if (not fcu.connected or fcu.armed or
                     data["mavros/extended_state"].landed_state != ExtendedState.LANDED_STATE_ON_GROUND or
-                    camera.header.frame_id != name+"/camera_optical_frame" or
                     pose.header.frame_id != "map" or not pose.header.stamp):
-                errors[name] = str((camera.header.frame_id, data["precision/camera_ready"].data,
-                                    fcu.connected, fcu.armed, data["mavros/extended_state"].landed_state))
-            result[name] = dict(topic=ns+"camera/rgb/image_raw", source="/gazebo",
-                                frame=camera.header.frame_id, size=[camera.width, camera.height],
-                                K=list(camera.K), system=rospy.get_param(ns+"mavros/target_system_id"))
+                errors[name] = str((pose.header.frame_id, fcu.connected, fcu.armed,
+                                    data["mavros/extended_state"].landed_state))
+            result[name] = dict(system=rospy.get_param(ns+"mavros/target_system_id"))
+            if vision:
+                camera = data["camera/rgb/camera_info"]
+                if not data["precision/camera_ready"].data or camera.header.frame_id != name+"/camera_optical_frame":
+                    errors[name+"/camera"] = str((camera.header.frame_id, data["precision/camera_ready"].data))
+                result[name].update(topic=ns+"camera/rgb/image_raw", source="/gazebo",
+                                    frame=camera.header.frame_id, size=[camera.width, camera.height], K=list(camera.K))
         if not errors:
             (run/"field.json").write_text(json.dumps(result, indent=2))
             for name, info in result.items():
-                print("[field]", name, "PX4 SYS_ID", info["system"], info["topic"], info["size"], info["frame"])
+                print("[field]", name, "PX4 SYS_ID", info["system"], info.get("topic", "vision disabled"))
             return
         time.sleep(.15)
     raise RuntimeError("SITL preflight timeout: %s" % errors)

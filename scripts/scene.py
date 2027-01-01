@@ -193,7 +193,9 @@ def stage_pad(run, precision, board):
 
 def prepare(run, models, sources, precision, missing="", start_mode="config"):
     sim = snapshot(run, sources, start_mode)
-    _, routes, landing = load_run(run)
+    cfg, routes, landing = load_run(run)
+    vision = cfg["vision_enabled"]
+    (run / "vision_enabled").write_text(str(vision).lower()+"\n")
     stage_pad(run, precision, routes[NAMES[0]].vehicle["board"])
     scene = ET.parse(precision / "worlds/precision_landing.world").getroot()
     world = scene.find("world")
@@ -215,12 +217,13 @@ def prepare(run, models, sources, precision, missing="", start_mode="config"):
     world.remove(zone)
     for index, name in enumerate(NAMES):
         route = routes[name]
-        for z in {route.inbound[-1][2], route.target[2]}:
-            validate_mount(models, name, route.vehicle["camera"], z - landing["pad_z_m"])
+        if vision:
+            for z in {route.inbound[-1][2], route.target[2]}:
+                validate_mount(models, name, route.vehicle["camera"], z - landing["pad_z_m"])
         fields(sim[name], "pad_xy_m pad_yaw_deg", name)
         offset = vector(sim[name]["pad_xy_m"], "pad_xy_m", 2, 10)
         yaw = number(sim[name]["pad_yaw_deg"], "pad_yaw_deg", -360, 360)
-        if math.hypot(*offset) >= landing["max_radius_m"]:
+        if vision and cfg["return_after_delivery"] and math.hypot(*offset) >= landing["max_radius_m"]:
             raise ValueError("Board outside the home acquisition area")
         if landing["pad_z_m"] != 0. or landing["target_pad_z_m"] != 0.:
             raise ValueError("Flat Gazebo world requires pad_z_m and target_pad_z_m to be zero")

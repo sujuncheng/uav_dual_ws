@@ -19,7 +19,9 @@ class StartGate:
     # Wall time continues when the simulator is paused. Pose must keep advancing.
     limits = {"state": 2.5, "ground": 2.5, "camera": 1., "pose": .5}
 
-    def __init__(self):
+    def __init__(self, vision_enabled=True):
+        if not vision_enabled:
+            self.limits = {k: v for k, v in self.limits.items() if k != "camera"}
         self.lock = threading.Lock()
         self.requested = threading.Event()
         self.samples = {}
@@ -61,14 +63,14 @@ class StartGate:
 
 def main(launch):
     rospy.init_node("dual_sim_start")
-    run, *_ = session()  # same isolated namespace and FCU checks as the pilots
+    run, cfg, *_ = session()  # same isolated namespace and FCU checks as the pilots
     if (run/"sim_auto_start").read_text().strip() != "false":
         raise RuntimeError("Manual start not configured for this session")
-    gate = StartGate()
+    gate = StartGate(cfg["vision_enabled"])
     sources = (("state", "mavros/state", State), ("ground", "mavros/extended_state", ExtendedState),
                ("pose", "mavros/local_position/pose", PoseStamped), ("camera", "precision/camera_ready", Bool))
     subs = [rospy.Subscriber("/"+name+"/"+topic, kind, gate.update, callback_args=(name, key), queue_size=1)
-            for name in NAMES for key, topic, kind in sources]
+            for name in NAMES for key, topic, kind in sources if key in gate.limits]
     deadline = time.monotonic()+45.
     while gate.missing():
         os.kill(launch, 0)

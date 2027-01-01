@@ -34,9 +34,10 @@ def _device_settings(profile, vehicle):
     link = flight_connection(load_yaml(profile/"vehicle.yaml"), load_yaml(profile/"mavros.yaml"))
     if not re.fullmatch(r"/dev/[A-Za-z0-9._/+:-]+:[1-9][0-9]*", link["fcu_url"]):
         raise ValueError("Expected a local serial MAVROS fcu_url in "+str(profile/"vehicle.yaml"))
-    device = vehicle["camera"]["device"]
-    paths = [vehicle["servo"]["port"], link["fcu_url"].rsplit(":", 1)[0],
-             "/dev/video%d" % device if type(device) is int else device]
+    paths = [vehicle["servo"]["port"], link["fcu_url"].rsplit(":", 1)[0]]
+    if "camera" in vehicle:
+        device = vehicle["camera"]["device"]
+        paths.append("/dev/video%d" % device if type(device) is int else device)
     if (any(not p.startswith("/dev/") or ".." in Path(p).parts for p in paths)
             or len({Path(p).resolve() for p in paths}) != len(paths)):
         raise ValueError("Expected separate camera, servo and FCU devices in "+str(profile))
@@ -84,6 +85,11 @@ class Site:
     def control_file(self, name):
         return self.base_vehicle(name)/"control.yaml"
 
+    def peripheral_args(self, name):
+        mode = [] if self.cfg["vision_enabled"] else ["--servo-only"]
+        return mode + ["--base-vehicle", str(self.base_vehicle(name)), str(self.folder/name/"vehicle.yaml"),
+                       str(self.folder/"precision.yaml")]
+
     @property
     def target_ground_z(self):
         return target_ground_z(self.landing)
@@ -116,13 +122,15 @@ def load_site(path, local_name=None):
         raise ValueError("检测到旧场地配置，请先执行 bash init_local_config.sh --migrate " + str(folder))
     check_team(team)
     cfg = mission_settings(folder/"mission.yaml", physical=True)
+    vision = cfg["vision_enabled"]
     routes, controls, connections, hardware_ids = {}, {}, {}, {}
     for name in NAMES:
         peer = local_name is not None and local_name != name
         profile = None if peer else vehicle_directory(folder, team, name)
         if not peer and not profile.is_dir():
             raise ValueError("请核对 team.yaml 的 %s.base_vehicle，缺少目录 %s" % (name, profile))
-        vehicle = load_vehicle(folder/name/"vehicle.yaml", "physical", base_vehicle=profile, peer=peer)
+        vehicle = load_vehicle(folder/name/"vehicle.yaml", "physical", base_vehicle=profile, peer=peer,
+                               vision_enabled=vision)
         fence = None
         if not peer:
             connections[name] = _device_settings(profile, vehicle)
@@ -131,16 +139,19 @@ def load_site(path, local_name=None):
             fence = controls[name]["geofence"]
             local = _digest(profile, ("vehicle.yaml", "mavros.yaml", "control.yaml", "servo/servo.yaml",
                                       "mapping.yaml", "lidar.json"))
-            hardware_ids[name] = local+"_"+vehicle["camera"]["digest"]
-        routes[name] = make_route(name, cfg[name], vehicle, fence)
+            hardware_ids[name] = local + ("_"+vehicle["camera"]["digest"] if vision else "_no_camera")
+        routes[name] = make_route(name, cfg[name], vehicle, fence, vision_enabled=vision)
         landing = load_precision(folder/"precision.yaml", vehicle)["landing"]
         if abs(landing["pad_z_m"]) > .30:
             raise ValueError("Home pad_z_m must be within 0.30 m of the takeoff map origin")
         if not peer:
-            check_approach(routes[name], landing, fence, return_after_delivery=cfg["return_after_delivery"])
+            check_approach(routes[name], landing, fence, return_after_delivery=cfg["return_after_delivery"],
+                           vision_enabled=vision)
     # The leader verifies the final segment with the peer's compensated XY during CHECK and PREPARE.
     check_separation(routes, landing["max_radius_m"], cfg["min_separation_m"],
-                     return_after_delivery=cfg["return_after_delivery"], defer_delivery=local_name is not None)
+                     return_after_delivery=cfg["return_after_delivery"], defer_delivery=local_name is not None,
+                     vision_enabled=vision)
+    shared = site_templates() if vision else ("team.yaml", "mission.yaml", "precision.yaml")
     return Site(folder, team, cfg, routes, controls, connections, hardware_ids, landing,
                 # Old binaries apply different transit limits even with identical legacy YAML.
-                _digest(folder, site_templates(), protocol=b"dual-round-trip-v6\0"))
+                _digest(folder, shared, protocol=b"dual-round-trip-v6\0"))

@@ -49,7 +49,7 @@ class RoundTrip(PrecisionFlight):
         route = self.plan.outbound
         if returning:
             if self.link.delivery_fix is None:
-                raise StopMission("Missing visual return departure")
+                raise StopMission("Missing return departure")
             route = (self.link.delivery_fix.departure, *self.plan.inbound[1:])
         for i, point in enumerate(route):
             label = ("BACK_%d" % (len(route)-i)) if returning else "OUT_%d" % (i+1)
@@ -133,7 +133,7 @@ class RoundTrip(PrecisionFlight):
         io = self.link
         stage = "ACQUIRE_TARGET" if target else "ACQUIRE"
         point = self.plan.target if target else self.plan.inbound[-1]
-        offset = io.servo["position_flu_m"] if target else (0., 0.)
+        offset = io.servo["position_flu_m"] if target and self.route.get("vision_enabled", True) else (0., 0.)
         guide = self.acquire(point, phase=stage, offset_flu=offset)
         if target:
             # Retain the route's cruise height and heading, but ascend over the corrected XY.

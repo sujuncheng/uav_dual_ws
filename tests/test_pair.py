@@ -19,7 +19,7 @@ class TestPairTiming(unittest.TestCase):
     def handshake(self, arrivals, *, timeout=4., skew=.01, echo=True, leader=False, register=None):
         route = SimpleNamespace(outbound=[(2., .5)])
         site = SimpleNamespace(digest="test", routes={"uav1": route, "uav2": route},
-                               cfg=dict(heartbeat_timeout_s=1.5, min_separation_m=1.0))
+                               cfg=dict(heartbeat_timeout_s=1.5, min_separation_m=1.0, vision_enabled=True))
         clock, pub = 10., Mock()
         self.sent = []
         self.output = StringIO()
@@ -61,7 +61,7 @@ class TestPairTiming(unittest.TestCase):
         routes = {name: Route((0., y), (2., 0., 1.3, 0.), [(0., 0., 1.3, 0.), (2., 0., 1.3, 0.)],
                               {"environment": "physical"}) for name, y in (("uav1", 1.2), ("uav2", -1.2))}
         site = SimpleNamespace(digest="test", routes=routes,
-                               cfg=dict(heartbeat_timeout_s=1.5, min_separation_m=1.))
+                               cfg=dict(heartbeat_timeout_s=1.5, min_separation_m=1., vision_enabled=False))
 
         def run(caller, negotiate):
             context.caller = caller

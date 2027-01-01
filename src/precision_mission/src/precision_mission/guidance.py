@@ -22,16 +22,10 @@ class Guidance:
 class LandingGuide:
     hold_tolerance = .09  # measured XYZ relative to the post-coarse hold, in metres
 
-    def __init__(self, config, vehicle, last_waypoint, max_lead=.6, *, offset_flu=(0., 0.)):
+    def __init__(self, config, vehicle, last_waypoint, max_lead=.6, *, offset_flu=(0., 0.), vision_enabled=True):
         self.cfg = config
         self.center = np.asarray(last_waypoint[:2])
         self.axis_lead = min(.15, max_lead * .6)  # leave room for horizontal and vertical lag together
-        camera = vehicle["camera"]
-        self.model = camera.get("intrinsics") or Camera.from_yaml(camera["calibration_file"])
-        self.board = Board(**vehicle["board"])
-        self.offset = np.asarray(camera["position_flu_m"])
-        self.rotation = camera_rotation(camera)
-        self.frame = camera["frame_id"]
         self.samples = deque(maxlen=512)
         self.stamp = 0.
         self.reason = "waiting"
@@ -43,6 +37,20 @@ class LandingGuide:
         self.descending = self.descent_started = False
         self.stage = None
         self.stable_count = 0
+        if not vision_enabled:
+            # A surveyed map point replaces the observation, never the descent controller.
+            self.target = np.array([*self.center, config["pad_z_m"]], dtype=float)
+            self.target.setflags(write=False)
+            self.yaw_deg = last_waypoint[3]
+            self.cfg = dict(config, align_yaw=True, yaw_offset_deg=0.)
+            self.reason = "configured"
+            return
+        camera = vehicle["camera"]
+        self.model = camera.get("intrinsics") or Camera.from_yaml(camera["calibration_file"])
+        self.board = Board(**vehicle["board"])
+        self.offset = np.asarray(camera["position_flu_m"])
+        self.rotation = camera_rotation(camera)
+        self.frame = camera["frame_id"]
 
     @property
     def locked(self):

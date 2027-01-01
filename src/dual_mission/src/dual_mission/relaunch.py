@@ -35,7 +35,7 @@ class ReturnLaunch:
         if not io.connected():
             raise StopMission("Lost device or controller before automatic return")
         if io.delivery_fix is None:
-            raise StopMission("Missing visual return departure")
+            raise StopMission("Missing return departure")
         io.ground_check(True, "WAIT_OFFBOARD", departure_xy=io.delivery_fix.departure)
 
     def _before_mode(self):

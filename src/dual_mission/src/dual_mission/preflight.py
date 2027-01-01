@@ -38,22 +38,23 @@ def check_platform(site, name, peripherals=True, owner=None):
     }
     if peripherals:
         vehicle = site.routes[name].vehicle
-        cam, servo = vehicle["camera"], vehicle["servo"]
-        topics = (cam["image_topic"], cam["info_topic"])
-        sources.update({
-            "/precision_vision": ("precision/target", "precision/camera_ready"),
-            "/uav_cam_node": tuple(t.lstrip("/") for t in topics),
-            "/uav_servo_serial": ("uav_servo/ack",),
-        })
+        topics = ()
+        sources["/uav_servo_serial"] = ("uav_servo/ack",)
+        if site.cfg["vision_enabled"]:
+            cam = vehicle["camera"]
+            topics = (cam["image_topic"], cam["info_topic"])
+            sources["/precision_vision"] = ("precision/target", "precision/camera_ready")
+            sources["/uav_cam_node"] = tuple(t.lstrip("/") for t in topics)
+            if (Path(master.getParam("/precision_vision/vehicle_file")).resolve() != site.folder/name/"vehicle.yaml"
+                    or master.getParam("/precision_vision/base_vehicle") != cam["base_vehicle"]
+                    or master.getParam("/precision_vision/camera_digest") != cam["digest"]
+                    or master.getParam("/uav_cam_node") != cam["settings"]):
+                raise RuntimeError("Camera profile mismatch on "+name)
         verify_graph("physical", site.master(name), False, params, pubs, owner, True, topics)
         if subs.get("/uav_servo/command") != ["/uav_servo_serial"]:
             raise RuntimeError("Expected only the local serial servo bridge")
-        if (Path(master.getParam("/precision_vision/vehicle_file")).resolve() != site.folder/name/"vehicle.yaml"
-                or master.getParam("/precision_vision/base_vehicle") != cam["base_vehicle"]
-                or master.getParam("/precision_vision/camera_digest") != cam["digest"]
-                or master.getParam("/uav_cam_node") != cam["settings"]
-                or master.getParam("/uav_servo_serial") != servo):
-            raise RuntimeError("Camera or servo profile mismatch on "+name)
+        if master.getParam("/uav_servo_serial") != vehicle["servo"]:
+            raise RuntimeError("Servo profile mismatch on "+name)
     for node, topics in sources.items():
         for topic in topics:
             if pubs.get("/"+topic) != [node]:
@@ -97,7 +98,7 @@ def _idle_failure(sample, wall):
     return f"value={msg.data}"
 
 
-def idle_channels(controller_only, *, ground_zs=(0.,)):
+def idle_channels(controller_only, *, ground_zs=(0.,), vision_enabled=True):
     channels = {
         "/mavros/state": (State, 2.5, lambda m: m.connected and not m.armed),
         "/mavros/extended_state": (ExtendedState, 1.3,
@@ -111,7 +112,6 @@ def idle_channels(controller_only, *, ground_zs=(0.,)):
                                                                                m.twist.linear.z)) <= .15**2),
         "/uav_ctrl/state": (String, .5, lambda m: m.data == "WAIT_OFFBOARD"),
         "/uav_ctrl/localization_status": (String, .5, lambda m: m.data == "OK"),
-        "/precision/camera_ready": (Bool, .5, lambda m: m.data),
     }
     if controller_only:
         # A handover has one known platform. Shutdown may follow a stop on either one.
@@ -120,14 +120,16 @@ def idle_channels(controller_only, *, ground_zs=(0.,)):
             PoseStamped, .35, lambda m: m.header.frame_id == "map"
             and any(abs(m.pose.position.z-z) <= .30 for z in ground_zs))
     else:
+        if vision_enabled:
+            channels["/precision/camera_ready"] = (Bool, .5, lambda m: m.data)
         # Check the stream needed for automatic return. PX4's mode-specific
         # PREARM_CHECK is evaluated only after the new OFFBOARD confirmation.
         channels["/mavros/sys_status"] = (SysStatus, 1.3, lambda _: True)
     return channels
 
 
-def check_idle(timeout=10., controller_only=False, *, ground_zs=(0.,)):
-    channels = idle_channels(controller_only, ground_zs=ground_zs)
+def check_idle(timeout=10., controller_only=False, *, ground_zs=(0.,), vision_enabled=True):
+    channels = idle_channels(controller_only, ground_zs=ground_zs, vision_enabled=vision_enabled)
     seen = {}
 
     def observe(msg, topic):

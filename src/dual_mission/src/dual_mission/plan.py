@@ -62,7 +62,7 @@ def peripherals(entry, vehicle):
     validate_servo(vehicle["servo"], simulated=True)
 
 
-def make_route(name, entry, vehicle, fence):
+def make_route(name, entry, vehicle, fence, *, vision_enabled=True):
     if vehicle["environment"] == "physical":
         fields(entry, "origin_xy_m waypoints target", name)
     else:
@@ -75,9 +75,9 @@ def make_route(name, entry, vehicle, fence):
         raise ValueError(name + " must take off vertically at [0, 0]")
     if any(p[3] is None for p in points+[target]):
         raise ValueError("Each waypoint requires yaw_deg to retrace the same heading")
-    # Approach the nominal outlet position. The camera resolves the actual pad on arrival.
+    # In coordinate mode target XY already describes the desired airframe position.
     if "servo" in vehicle:
-        xy = body_xy(target, target[3], vehicle["servo"]["position_flu_m"])
+        xy = body_xy(target, target[3], vehicle["servo"]["position_flu_m"]) if vision_enabled else target[:2]
         points.append((*xy, *target[2:]))
     else:
         # A peer's real endpoint is received from that aircraft before manual takeoff.
@@ -110,7 +110,7 @@ def check_delivery(routes, endpoints, minimum, *, visual_radius=None):
         raise ValueError("Unsafe horizontal separation at delivery leg")
 
 
-def check_separation(routes, radius, minimum, *, return_after_delivery=True, defer_delivery=False):
+def check_separation(routes, radius, minimum, *, return_after_delivery=True, defer_delivery=False, vision_enabled=True):
     a, b = (routes[n] for n in NAMES)
     count = len(a.outbound)
     if count != len(b.outbound):
@@ -121,13 +121,17 @@ def check_separation(routes, radius, minimum, *, return_after_delivery=True, def
     target = distance(a.field(a.target), b.field(b.target))
     visual_min = minimum + 2*radius
     problems = []
-    if return_after_delivery and home < visual_min:
+    if not vision_enabled:
+        for name, gap in (("起点", home), ("投放点", target)):
+            if gap < minimum:
+                problems.append(f"{name}固定点间距 {gap:.3f} m < {minimum:.3f} m")
+    elif return_after_delivery and home < visual_min:
         problems.append("Insufficient separation between visual landing areas (返航起点) "
                         f"origin_xy_m 间距 {home:.3f} m < {visual_min:.3f} m，return_after_delivery=true")
     elif not return_after_delivery and home < minimum:
         problems.append("Insufficient separation at takeoff (单程起点) "
                         f"origin_xy_m 间距 {home:.3f} m < {minimum:.3f} m，return_after_delivery=false")
-    if target < visual_min:
+    if vision_enabled and target < visual_min:
         problems.append("Insufficient separation between target visual landing areas (投放点) "
                         f"场地坐标间距 {target:.3f} m < {visual_min:.3f} m")
     if problems:
@@ -167,8 +171,9 @@ def _arrival_settings(overrides, physical):
 
 def mission_settings(mission_file, *, physical=False):
     cfg = load_yaml(mission_file)
-    if type(cfg.setdefault("return_after_delivery", True)) is not bool:
-        raise ValueError("mission.yaml return_after_delivery must be a YAML boolean")
+    for key in ("return_after_delivery", "vision_enabled"):
+        if type(cfg.setdefault(key, True)) is not bool:
+            raise ValueError("mission.yaml %s must be a YAML boolean" % key)
     cfg["waypoint_arrival"] = _arrival_settings(cfg.get("waypoint_arrival", {}), physical)
     if physical:
         limits = cfg.setdefault("manual_takeoff", {})
@@ -182,7 +187,7 @@ def mission_settings(mission_file, *, physical=False):
         number(limits["max_z_m"], "manual_takeoff.max_z_m", .10, .60)
         number(limits["max_speed_mps"], "manual_takeoff.max_speed_mps", .05, .60)
     fields(cfg, "uav1 uav2 hold_s post_disarm_delay_s relaunch_delay_s open_s ground_xy_m "
-           "return_after_delivery min_separation_m startup_timeout_s waypoint_timeout_s landing_timeout_s "
+           "return_after_delivery vision_enabled min_separation_m startup_timeout_s waypoint_timeout_s landing_timeout_s "
            "heartbeat_timeout_s waypoint_arrival" + (" physical_verified manual_takeoff" if physical else ""), "mission")
     if physical and type(cfg["physical_verified"]) is not bool:
         raise ValueError("mission.yaml physical_verified must be a YAML boolean")
@@ -203,8 +208,8 @@ def target_ground_z(landing):
     return landing["target_pad_z_m"] - landing["pad_z_m"]
 
 
-def check_approach(route, landing, fence, *, return_after_delivery=True):
-    radius = landing["max_radius_m"]
+def check_approach(route, landing, fence, *, return_after_delivery=True, vision_enabled=True):
+    radius = landing["max_radius_m"] if vision_enabled else 0.
     if distance(route.outbound[-1], route.target) > radius:
         raise ValueError("Compensated delivery waypoint outside target landing area")
     outlet = route.vehicle["servo"]["position_flu_m"]
@@ -215,20 +220,21 @@ def check_approach(route, landing, fence, *, return_after_delivery=True):
         cfg = approach_settings(landing, target=target)
         height = point[2] - cfg["pad_z_m"]
         if height <= cfg["handoff_height_m"] + .08:
-            raise ValueError(label + " waypoint too low for vision")
+            raise ValueError(label + " waypoint too low for landing approach")
         rest_z = target_ground_z(landing) if target else 0.
         handoff_z = cfg["pad_z_m"] + cfg["handoff_height_m"]
         for part, z in (("rest", rest_z), ("handoff", handoff_z)):
             if not fence["z_min"] <= z <= fence["z_max"]:
                 raise ValueError(f"{label} {part} map Z={z:.3f} m outside controller fence")
-        if "camera" in route.vehicle:
+        if vision_enabled and "camera" in route.vehicle:
             # The coarse approach starts over the offset waypoint and ends near the board centre.
             check_view(route.vehicle, cfg, height)
             if offset is not None:
                 check_view(route.vehicle, cfg, height, offset)
         for axis, value in zip("xy", point):
             if value-radius < fence[axis+"_min"] or value+radius > fence[axis+"_max"]:
-                raise ValueError(label + " visual approach outside controller fence")
+                mode = "visual" if vision_enabled else "configured"
+                raise ValueError(f"{label} {mode} approach outside controller fence")
 
 
 def load_plan(mission_file, precision, controller_file):
@@ -241,13 +247,14 @@ def load_plan(mission_file, precision, controller_file):
     for name in NAMES:
         vehicle = load_vehicle(root / "sim.yaml", "sim")
         vehicle["camera"]["frame_id"] = name + "/camera_optical_frame"
-        routes[name] = make_route(name, cfg[name], vehicle, fence)
+        routes[name] = make_route(name, cfg[name], vehicle, fence, vision_enabled=cfg["vision_enabled"])
         landing = load_precision(root / "precision.yaml", vehicle)["landing"]
         # A board location is solely a property of the world, never sent to a pilot.
         vehicle.pop("simulation")
-        check_approach(routes[name], landing, fence, return_after_delivery=cfg["return_after_delivery"])
+        check_approach(routes[name], landing, fence, return_after_delivery=cfg["return_after_delivery"],
+                       vision_enabled=cfg["vision_enabled"])
     check_separation(routes, landing["max_radius_m"], cfg["min_separation_m"],
-                     return_after_delivery=cfg["return_after_delivery"])
+                     return_after_delivery=cfg["return_after_delivery"], vision_enabled=cfg["vision_enabled"])
     return cfg, routes, landing
 
 

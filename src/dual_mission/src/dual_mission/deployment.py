@@ -201,9 +201,7 @@ class Deployment:
     def start_platform(self):
         profile = make_lio_profile(self.site, self.name, self.base, self.log/"lio")
         self.run_check("drivers", ["rosrun", "precision_bringup", "peripherals.py", "--physical",
-                                   "--check-only", "--base-vehicle", self.site.base_vehicle(self.name),
-                                   self.site.folder/self.name/"vehicle.yaml",
-                                   self.site.folder/"precision.yaml"], 15)
+                                   "--check-only", *self.site.peripheral_args(self.name)], 15)
         communication = communication_args(profile, self.unit)
         self.start_master()
         start_lio(self, profile, communication)
@@ -211,12 +209,15 @@ class Deployment:
             "/mavros/state", "/mavros/extended_state", "/Odometry", "/mavros/odometry/out"), self.timeout)
         self.start_controller()
         self.launch("peripherals", self.cli+["--peripherals", self.name, self.site.folder])
-        camera = self.site.routes[self.name].vehicle["camera"]
-        self.wait_interfaces("相机、视觉与舵机串口桥", 45,
-                             (camera["image_topic"], camera["info_topic"], "/precision/camera_ready",
-                              "/precision/target", "/uav_servo/ack"), ("/uav_servo/command",))
-        print("[deploy] 外设话题已发布，开始地面预检（飞控、定位和相机就绪，最长 20 秒）")
-        check_idle(timeout=20.)
+        vision = self.site.cfg["vision_enabled"]
+        topics = ["/uav_servo/ack"]
+        if vision:
+            camera = self.site.routes[self.name].vehicle["camera"]
+            topics.extend([camera["image_topic"], camera["info_topic"], "/precision/camera_ready", "/precision/target"])
+        self.wait_interfaces("相机、视觉与舵机串口桥" if vision else "舵机串口桥", 45,
+                             topics, ("/uav_servo/command",))
+        print("[deploy] 外设话题已发布，开始地面预检（最长 20 秒）")
+        check_idle(timeout=20., vision_enabled=vision)
         if check_platform(self.site, self.name) != self.controller:
             raise RuntimeError("本机控制器已变更")
 
@@ -278,7 +279,7 @@ class Deployment:
             session, dict(zip(("pilot", "leader"), codes)), self.log)
 
     def flight(self, token):
-        check_idle()
+        check_idle(vision_enabled=self.site.cfg["vision_enabled"])
         if check_platform(self.site, self.name) != self.controller:
             raise RuntimeError("本机控制器已变更")
         subscription = rospy.Subscriber("/precision/phase", String, self.observe, queue_size=5)

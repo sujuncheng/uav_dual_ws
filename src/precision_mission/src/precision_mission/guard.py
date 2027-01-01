@@ -59,5 +59,5 @@ def verify_graph(environment, uri, use_sim_time, controller, publishers, own_nam
         if (len(nodes) != 1 or (sim and nodes[0] != simulation_node)
                 or (not sim and nodes[0] in ("/gazebo", "/precision_sim_io"))):
             raise ValueError("Missing, ambiguous or wrong-platform peripheral: " + topic)
-    if publishers.get("/precision/target", []) != ["/precision_vision"]:
+    if camera_topics and publishers.get("/precision/target", []) != ["/precision_vision"]:
         raise ValueError("Expected one precision_vision instance")

@@ -87,7 +87,7 @@ class TestGround(unittest.TestCase):
         pose = SimpleNamespace(xyz=np.array([2.04, .89, .02]),
                                rotation=np.array([[0, -1, 0], [1, 0, 0], [0, 0, 1]]))
         io.telemetry = Mock(return_value=(pose, .0))
-        with self.assertRaisesRegex(StopMission, "Missing visual"):
+        with self.assertRaisesRegex(StopMission, "Missing delivery fix"):
             io.ground_check(True)
         io.delivery_fix = DeliveryFix((2., 1.), (2.04, .89, 1.2, 0.))
         self.assertTrue(io.ground_check(True))
@@ -100,6 +100,11 @@ class TestGround(unittest.TestCase):
             io.ground_check(True)
         pose.xyz[:] = [2., 1., .02]
         with self.assertRaisesRegex(StopMission, "Outlet"):
+            io.ground_check(True)
+        io.cfg["vision_enabled"] = False
+        self.assertTrue(io.ground_check(True))
+        pose.xyz[0] += .1
+        with self.assertRaisesRegex(StopMission, "Airframe"):
             io.ground_check(True)
 
     def test_unarmed_airborne_and_landed_armed_rejected(self):

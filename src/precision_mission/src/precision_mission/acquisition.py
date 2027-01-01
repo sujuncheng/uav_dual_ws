@@ -42,7 +42,7 @@ class PadAcquisition:
     def check_pose(self, pose):
         self.guide.check_radius(pose)
         if pose.xyz[2] - self.cfg["pad_z_m"] <= self.cfg["handoff_height_m"] + .08:
-            raise ValueError("Insufficient height for visual acquisition")
+            raise ValueError("Insufficient height for landing approach")
 
     def _advance(self, pose, xy):
         # Advance once per new frame. Bound both dt and the distance the

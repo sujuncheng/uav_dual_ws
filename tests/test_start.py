@@ -46,6 +46,16 @@ class TestStartSignal(unittest.TestCase):
             self.gate.update(Bool(True), (name, "camera"))
             self.gate.update(self.pose, (name, "pose"))
 
+    def test_configured_mode_skips_only_the_camera(self):
+        fixed = StartGate(vision_enabled=False)
+        for name in NAMES:
+            fixed.update(State(connected=True, armed=False), (name, "state"))
+            fixed.update(ExtendedState(landed_state=1), (name, "ground"))
+            self.assertFalse(fixed.start(None).success)
+            fixed.update(self.pose, (name, "pose"))
+        self.assertTrue(fixed.start(None).success)
+        self.assertIn("camera", StartGate().limits)
+
     def test_duplicate_triggers_accept_once(self):
         with concurrent.futures.ThreadPoolExecutor(6) as pool:
             answers = list(pool.map(self.gate.start, [None]*10))

@@ -27,6 +27,28 @@ def plan(cfg=None):
 
 
 class TestRoute(unittest.TestCase):
+    def test_configured_landing_is_opt_in_and_uses_airframe_xy(self):
+        cfg = load_yaml(MISSION)
+        self.assertIs(cfg.pop("vision_enabled"), True)
+        self.assertIs(plan(cfg)[0]["vision_enabled"], True)
+        for value in ("false", 0, None):
+            with self.assertRaisesRegex(ValueError, "vision_enabled"):
+                plan(dict(cfg, vision_enabled=value))
+        cfg["uav1"]["target"][3] = 90
+        cfg["vision_enabled"] = False
+        for returning in (True, False):
+            _, routes, _ = plan(dict(cfg, return_after_delivery=returning))
+            for route in routes.values():
+                self.assertEqual(route.outbound[-1], route.target)
+                self.assertEqual(route.inbound[-1][:2], (0., 0.))
+        cfg["uav1"]["origin_xy_m"][1] = .1
+        plan(cfg)
+        with self.assertRaisesRegex(ValueError, "visual landing areas"):
+            plan(dict(cfg, vision_enabled=True))
+        cfg["uav1"]["origin_xy_m"][1] = -.1
+        with self.assertRaisesRegex(ValueError, "固定点间距"):
+            plan(cfg)
+
     def test_optional_return_and_legacy_default(self):
         cfg = load_yaml(MISSION)
         self.assertIs(cfg.pop("return_after_delivery"), True)

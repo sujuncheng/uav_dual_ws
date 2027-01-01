@@ -2,6 +2,7 @@
   <arg name="run"/>
   <arg name="name"/>
   <arg name="index"/>
+  <arg name="vision_enabled" default="true"/>
   <group ns="$(arg name)">
     <node name="sitl" pkg="px4" type="px4" output="screen" required="true"
           args="$(find px4)/build/px4_sitl_default/etc -s etc/init.d-posix/rcS -i $(arg index) -w sitl_$(arg name) -d">
@@ -17,7 +18,7 @@
     </include>
     <!-- The Gazebo lockstep PX4 instances already timestamp local poses in /clock time. -->
     <param name="mavros/time/timesync_mode" value="PASSTHROUGH"/>
-    <node name="vision" pkg="precision_vision" type="vision_node.py" output="screen" required="true">
+    <node if="$(arg vision_enabled)" name="vision" pkg="precision_vision" type="vision_node.py" output="screen" required="true">
       <param name="vehicle_file" value="$(arg run)/$(arg name).yaml"/>
       <remap from="/usb_cam/image_raw" to="camera/rgb/image_raw"/>
       <remap from="/usb_cam/camera_info" to="camera/rgb/camera_info"/>

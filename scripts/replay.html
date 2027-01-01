@@ -108,6 +108,7 @@ const phases={PREPARE:'起飞准备',PREPARE_OUT:'检查连接',INIT_CLOSED:'初
  RESTART:'准备返航',PREPARE_BACK:'准备返航',OFFBOARD_BACK:'等待再次解锁',ARM_BACK:'再次解锁',
  ACQUIRE:'视觉定位',COARSE:'等高粗调',FINE_SAMPLE:'悬停精定位',PAD_LOCKED:'落点已锁定',VISUAL_LAND:'固定落点降落',ALIGN:'水平与航向校位',DESCEND:'缓慢下降',
  HOLD:'暂停并保持位置',SETTLE:'移交前悬停',HANDOFF:'移交飞控',LAND_HOME:'起点降落',HOME_LOCKED:'起点已锁桨',COMPLETE:'任务完成'};
+if(!data.vision)Object.assign(phases,{ACQUIRE_TARGET:'确认目标坐标',ACQUIRE:'确认起点坐标'});
 const label=s=>phases[s]||(s||'').replace('OUT_','去程 · 航点 ').replace('BACK_','返程 · 航点 ');
 const units=flights.map((f,i)=>{
  const card=document.createElement('article'); $('fleet').append(card);
@@ -117,7 +118,8 @@ const units=flights.map((f,i)=>{
  return [card.querySelector('.tag'),...card.querySelectorAll('.info span')];
 });
 const errors=flights.map(f=>(100*(data.returning?f.metrics.home_error_m:f.metrics.delivery_error_m)).toFixed(2)).join(' / ');
-const finish=data.returning?'最终距板心 '+errors+' cm':'投放口距目标板心 '+errors+' cm，投放后结束';
+const finish=data.returning?(data.vision?'最终距板心 ':'最终距起点 ')+errors+' cm':
+ (data.vision?'投放口距目标板心 ':'机体距目标点 ')+errors+' cm，投放后结束';
 const skew=key=>Math.round(1000*Math.abs(flights[0].metrics[key][1]-flights[1].metrics[key][1]));
 $('summary').textContent='最小水平间距 '+data.closest.toFixed(2)+' m　·　'+(data.returning?'返程解锁请求相差 '+skew('arm_request_s')+
  ' ms　·　飞控确认相差 '+skew('armed_feedback_s')+' ms　·　离地相差 '+skew('liftoff_s')+' ms（高度超过 0.15 m）　·　':'')+finish;
@@ -196,17 +198,17 @@ function render(){
  const waiting=[atGoal('uav1'),atGoal('uav2')];
  const waypoint=/^(OUT|BACK)_/.test(stage);
  if($('code').textContent!==stage){$('stage').textContent=label(stage);$('code').textContent=stage}
- let detail='两机使用独立的飞控、定位与相机。';
+ let detail=data.vision?'两机使用独立的飞控、定位与相机。':'两机使用各自的本地地图坐标降落。';
  if(waypoint){
   const alone=waiting.indexOf(true);
   detail=waiting.every(Boolean)?'两机均已到位，共同保持 '+data.hold+' 秒。':
       alone>=0?(alone+1)+' 号机已到位，等待 '+(2-alone)+' 号机到达自己的航点。':'两机各自飞往本段终点，双机到齐后统一放行。';
- }else if(stage==='LAND_TARGET')detail='两机按各自锁定的板心校位缓降，落地锁桨后确认投放口位置。';
+ }else if(stage==='LAND_TARGET')detail=data.vision?'两机按各自锁定的板心校位缓降，落地锁桨后确认投放口位置。':'两机对准各自的目标坐标，按目标平台高度缓降。';
  else if(['RELEASE','CLOSE','RESTART','OFFBOARD_BACK','SYNC_BACK','ARM_BACK'].includes(stage)){
   detail=t<release?'等待两机确认舵机打开。':!data.returning?'两机均已确认投放，闭合投放口后结束任务。':'两机均已确认投放，最短等待 '+data.delay+' 秒。'+
    (t<arming?'已过 '+(t-release).toFixed(2)+' 秒。':'已发送返程解锁请求。');
- }else if(stage==='ACQUIRE'||stage==='ACQUIRE_TARGET')detail='两机各自等高靠近板心，再用新帧和拍摄时的飞控位姿解算固定落点。';
- else if(stage==='VISUAL_LAND')detail='识别已关闭。两机跟踪本机地图位置参考，校位、缓降后各自移交飞控。';
+ }else if(stage==='ACQUIRE'||stage==='ACQUIRE_TARGET')detail=data.vision?'两机各自等高靠近板心，再用新帧和拍摄时的飞控位姿解算固定落点。':'已关闭识别，按配置锁定落点和板面高度，等待双方准备完成。';
+ else if(stage==='VISUAL_LAND')detail='两机跟踪本机地图位置参考，校位、缓降后各自移交飞控。';
  else if(stage==='COMPLETE')detail='两机已落地锁桨，'+finish+'。';
  $('detail').textContent=detail;
  $('distance').textContent=Math.hypot(row[1]-row[4],row[2]-row[5]).toFixed(2)+' m';

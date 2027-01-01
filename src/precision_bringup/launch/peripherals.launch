@@ -2,13 +2,14 @@
   <!-- Called by peripherals.py only after checking the physical profile and master. -->
   <arg name="vehicle_file"/>
   <arg name="base_vehicle"/>
-  <include file="$(find uav_cam)/launch/camera.launch">
+  <arg name="vision_enabled" default="true"/>
+  <include if="$(arg vision_enabled)" file="$(find uav_cam)/launch/camera.launch">
     <arg name="vehicle" value="$(arg base_vehicle)"/>
   </include>
   <include file="$(find uav_servo)/launch/servo.launch">
     <arg name="vehicle" value="$(arg base_vehicle)"/>
   </include>
-  <include file="$(find precision_vision)/launch/vision.launch">
+  <include if="$(arg vision_enabled)" file="$(find precision_vision)/launch/vision.launch">
     <arg name="vehicle_file" value="$(arg vehicle_file)"/>
     <arg name="base_vehicle" value="$(arg base_vehicle)"/>
     <arg name="standalone" value="false"/>

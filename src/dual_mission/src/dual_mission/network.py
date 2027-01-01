@@ -150,7 +150,8 @@ def check_pair(site, timeout=45., negotiate=False):
                             if packet.vehicle != "uav2":
                                 raise RuntimeError("Wrong aircraft in peer check")
                             check_delivery(site.routes, {"uav1": site.routes["uav1"].outbound[-1][:2],
-                                                        "uav2": packet.delivery_xy_m}, site.cfg["min_separation_m"])
+                                                        "uav2": packet.delivery_xy_m}, site.cfg["min_separation_m"],
+                                           visual_radius=None if site.cfg["vision_enabled"] else 0.)
                         previous = stamp
                         setattr(msg, sent_field, stamp)
                         # Only an echo of our own recent probe proves a round trip.

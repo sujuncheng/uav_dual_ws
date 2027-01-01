@@ -15,15 +15,19 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--physical", required=True, action="store_true")
     parser.add_argument("--check-only", action="store_true")
+    parser.add_argument("--servo-only", action="store_true")
     parser.add_argument("--base-vehicle", type=Path, required=True)
     parser.add_argument("vehicle")
     parser.add_argument("precision")
     args = parser.parse_args()
-    vehicle = load_vehicle(args.vehicle, "physical", base_vehicle=args.base_vehicle)
+    vehicle = load_vehicle(args.vehicle, "physical", base_vehicle=args.base_vehicle, vision_enabled=not args.servo_only)
     load_precision(args.precision, vehicle)
-    cam = vehicle["camera"]
+    cam = vehicle.get("camera")
     packages = rospkg.RosPack()
-    for package in ("uav_cam", "uav_servo", "rosserial_python", "precision_vision"):
+    required = ["uav_servo", "rosserial_python"]
+    if cam:
+        required.extend(["uav_cam", "precision_vision"])
+    for package in required:
         try:
             packages.get_path(package)
         except rospkg.ResourceNotFound as exc:
@@ -36,11 +40,15 @@ def main():
             or master.getParam("/uav_ctrl_node/if_physical") is not True):
         raise SystemExit("Expected an existing physical platform")
     pubs = dict(master.getSystemState()[0])
-    for topic in (cam["image_topic"], cam["info_topic"], "/precision/target", "/uav_servo/ack"):
+    topics = ["/uav_servo/ack"]
+    if cam:
+        topics.extend([cam["image_topic"], cam["info_topic"], "/precision/target"])
+    for topic in topics:
         if pubs.get(topic):
             raise SystemExit("Already running: " + topic)
     settings = dict(vehicle_file=str(Path(args.vehicle).resolve()),
-                    base_vehicle=cam["base_vehicle"])
+                    base_vehicle=str(args.base_vehicle.resolve()),
+                    vision_enabled=str(not args.servo_only).lower())
     os.execvp("roslaunch", ["roslaunch", "--wait", "precision_bringup", "peripherals.launch"]
               + ["%s:=%s" % (k, v) for k, v in settings.items()])
 

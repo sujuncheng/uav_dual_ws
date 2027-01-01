@@ -2,7 +2,7 @@
 # Two private LAN interfaces, two ROS masters and two real base controllers. No hardware.
 set -eo pipefail
 cd "$(dirname "$0")/.."
-if (( $# == 0 )) || [[ $# == 1 && ( "$1" == --auto || "$1" == --target-only || "$1" == --handover-fault || "$1" == --arm-reject ) ]]; then
+if (( $# == 0 )) || [[ $# == 1 && ( "$1" == --auto || "$1" == --target-only || "$1" == --no-vision || "$1" == --handover-fault || "$1" == --arm-reject ) ]]; then
     mode="${1:---split}"
     mkdir -p logs
     exec 8>logs/build.lock
@@ -53,7 +53,7 @@ if [[ "$mode" != --split ]]; then
     mkdir config/local
     ln -s /tmp/dual_bench config/local/physical
     python3 tests/bench_profile.py /tmp/dual_bench "$base" "$mode"
-    if [[ "$mode" == --target-only ]]; then mode=--auto; fi
+    if [[ "$mode" == --target-only || "$mode" == --no-vision ]]; then mode=--auto; fi
     save_diagnostics() {
         local directory
         for directory in logs/deploy_*_*; do

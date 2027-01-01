@@ -30,7 +30,13 @@ def vector(data, name, count, limit):
     return np.asarray([number(item, name, -limit, limit) for item in data])
 
 
-def load_vehicle(path, environment, *, base_vehicle=None, peer=False):
+def load_vehicle(path, environment, *, base_vehicle=None, peer=False, vision_enabled=True):
+    if environment == "physical" and not vision_enabled:
+        data = dict(environment=environment)
+        if not peer:
+            from uav_servo.configuration import load_servo_config
+            data["servo"] = load_servo_config(base_vehicle)
+        return data
     data = load_yaml(path)
     if environment == "physical":
         fields(data, "board", str(path)+"（实机硬件请在 base_vehicle 中设置）")

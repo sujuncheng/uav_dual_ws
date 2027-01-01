@@ -20,7 +20,7 @@ from dual_mission.manual import PhysicalAircraft, report_abort
 from dual_mission.msg import Progress
 from dual_mission.network import EXPORTS, local_master
 from dual_mission.plan import NAMES, Route, check_delivery, stages
-from dual_mission.preflight import check_idle
+from dual_mission.preflight import check_idle, idle_channels
 from dual_mission.site import create_site, load_site
 
 
@@ -87,6 +87,25 @@ class TestSite(unittest.TestCase):
             load_site(self.folder, "uav2")
         with patch("dual_mission.bootstrap.local_addresses", return_value=set()):
             self.assertIsNone(validation_vehicle(self.folder))
+
+    def test_no_vision_ignores_board_and_camera_but_keeps_servo(self):
+        original = load_site(self.folder)
+        self.change("mission.yaml", "vision_enabled", False)
+        fixed = load_site(self.folder)
+        self.assertNotEqual(fixed.digest, original.digest)
+        for name in NAMES:
+            self.assertNotEqual(fixed.fingerprint(name), original.fingerprint(name))
+            (self.folder/name/"vehicle.yaml").unlink()
+            (self.folder/name/"lio/camera").rename(self.folder/name/"lio/unavailable")
+        without = load_site(self.folder)
+        self.assertEqual(without.digest, fixed.digest)
+        for name in NAMES:
+            self.assertEqual(without.fingerprint(name), fixed.fingerprint(name))
+            self.assertIn("--servo-only", without.peripheral_args(name))
+            self.assertIn("servo", without.routes[name].vehicle)
+            self.assertNotIn("camera", without.routes[name].vehicle)
+        self.assertNotIn("/precision/camera_ready", idle_channels(False, vision_enabled=False))
+        self.assertIn("/precision/camera_ready", idle_channels(False))
 
     def test_hardware_changes_are_local_and_an_old_controller_cannot_override(self):
         first = load_site(self.folder)

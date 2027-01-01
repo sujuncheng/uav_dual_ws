@@ -139,6 +139,8 @@ class Barrier:
         if (self.stage == "PREPARE" and self.physical) or visual:
             endpoints = {n: self.reports[n][2].delivery_xy_m for n in NAMES}
             radius = self.landing_radius if visual else None
+            if not self.cfg.get("vision_enabled", True):
+                radius = 0.  # Both phases must report exactly the configured target XY.
             if visual and radius is None:
                 raise Abort("Missing target landing radius")
             try:

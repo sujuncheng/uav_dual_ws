@@ -66,7 +66,7 @@ class TestAutomaticReturn(unittest.TestCase):
 
     def test_cannot_rearm_without_a_confirmed_delivery_fix(self):
         self.io.delivery_fix = None
-        with self.assertRaisesRegex(StopMission, "Missing visual return departure"):
+        with self.assertRaisesRegex(StopMission, "Missing return departure"):
             self.relaunch.can_arm()
         self.assertFalse(self.io.return_arm_attempted)
 

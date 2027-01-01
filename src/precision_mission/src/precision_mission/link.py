@@ -88,8 +88,9 @@ def rpc(name, timeout=1.5, allowed=None, *, maintain=None, pending=None, on_disp
 
 
 class Link:
-    def __init__(self, env, servo):
+    def __init__(self, env, servo, *, vision_enabled=True):
         self.env = env
+        self.vision_enabled = vision_enabled
         self.servo = servo
         self.data = {}
         self.poses = deque(maxlen=160)
@@ -116,8 +117,9 @@ class Link:
         self.subscribe("/mavros/local_position/pose", PoseStamped, self._pose)
         self.subscribe("/mavros/local_position/velocity_local", TwistStamped, self._speed)
         self.subscribe("/mavros/state", State, lambda msg: self.save("fcu", msg))
-        self.subscribe("/precision/camera_ready", Bool, lambda msg: self.save("camera", msg.data))
-        self.subscribe("/precision/target", LandingTarget, self._target)
+        if self.vision_enabled:
+            self.subscribe("/precision/camera_ready", Bool, lambda msg: self.save("camera", msg.data))
+            self.subscribe("/precision/target", LandingTarget, self._target)
         self.pose_pub = rospy.Publisher("/uav_ctrl/cmd_pose", PoseStamped, queue_size=1)
         self.heartbeat = rospy.Publisher("/uav_ctrl/goal_heartbeat", Time, queue_size=1)
         self.references = rospy.Publisher("/uav_ctrl/cmd_pose_ref", PoseStamped, queue_size=1)
@@ -222,7 +224,11 @@ class Link:
         return p, v[1]
 
     def connected(self, *, require_camera=True):
-        pubs = [self.pose_pub, self.references, self.heartbeat, self.enable]
+        pubs = [self.pose_pub, self.references, self.heartbeat]
+        if self.vision_enabled:
+            pubs.append(self.enable)
+        else:
+            require_camera = False
         if self.servo:
             pubs.append(self.servo_pub)
         return ((not require_camera or self.get("camera") is True)

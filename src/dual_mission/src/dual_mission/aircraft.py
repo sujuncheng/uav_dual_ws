@@ -131,7 +131,7 @@ class GroundLink(Link):
         self.monitor_ground = False
         self.ground_fault = None
         self.delivery_fix = None
-        super().__init__(route.vehicle["environment"], route.vehicle["servo"])
+        super().__init__(route.vehicle["environment"], route.vehicle["servo"], vision_enabled=cfg["vision_enabled"])
         self.subscribe("/mavros/extended_state", ExtendedState, self._extended)
         self.sync.link = self
 
@@ -178,7 +178,7 @@ class GroundLink(Link):
     def rest_error(self, pose, speed, target, *, departure_xy=None, home_xy=None):
         """Check geometry independently of the disarm and controller interlocks."""
         if target and self.delivery_fix is None:
-            return "Missing visual delivery fix"
+            return "Missing delivery fix"
         expected_z = self.delivery_fix.ground_z_m if target else 0.
         if abs(pose.xyz[2] - expected_z) > .30 or speed > .15:
             return "Unexpected motion or height on ground: z=%.4fm expected_z=%.4fm speed=%.4fm/s" % (
@@ -188,11 +188,12 @@ class GroundLink(Link):
             if dxy > .18:
                 return "Return airframe outside departure radius: dxy=%.4fm" % dxy
         if target:
-            outlet = pose.xyz + pose.rotation @ self.servo["position_flu_m"]
-            dxy = distance(outlet, self.delivery_fix.pad_xy)
+            outlet = self.cfg.get("vision_enabled", True)
+            position = pose.xyz + pose.rotation @ self.servo["position_flu_m"] if outlet else pose.xyz
+            dxy = distance(position, self.delivery_fix.pad_xy)
             if dxy > self.cfg["ground_xy_m"]:
-                return "Outlet outside ground delivery radius: dxy=%.4fm limit=%.4fm" % (
-                    dxy, self.cfg["ground_xy_m"])
+                return "%s outside ground delivery radius: dxy=%.4fm limit=%.4fm" % (
+                    "Outlet" if outlet else "Airframe", dxy, self.cfg["ground_xy_m"])
         elif home_xy is not None:
             dxy = distance(pose.xyz, home_xy)
             if dxy > .15:
@@ -264,10 +265,14 @@ class Aircraft(GroundLink):
         for topic, source in (("uav_ctrl/state", node), ("mavros/setpoint_raw/local", node),
                               ("mavros/state", ns+"mavros"), ("mavros/extended_state", ns+"mavros"),
                               ("mavros/sys_status", ns+"mavros"),
-                              ("precision/target", ns+"vision"), ("uav_servo/ack", "/recorder"),
+                              ("uav_servo/ack", "/recorder"),
                               ("camera/rgb/image_raw", "/gazebo"), ("camera/rgb/camera_info", "/gazebo")):
+            if not self.vision_enabled and topic.startswith("camera/"):
+                continue
             if pubs.get(ns+topic) != [source]:
                 raise StopMission("Unexpected publisher on "+ns+topic)
+        if self.vision_enabled and pubs.get(ns+"precision/target") != [ns+"vision"]:
+            raise StopMission("Expected local vision on "+ns+"precision/target")
         if subs.get(ns+"uav_servo/command") != ["/recorder"]:
             raise StopMission("Expected isolated simulated servo")
         for service in ("mavros/cmd/arming", "mavros/set_mode", "mavros/cmd/land"):

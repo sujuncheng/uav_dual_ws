@@ -31,7 +31,7 @@ def yaw(q):
 
 class Recorder:
     def __init__(self):
-        self.run, _, self.routes, _, _ = session()
+        self.run, cfg, self.routes, _, _ = session()
         self.fault = rospy.get_param("~fault")
         self.lock = threading.RLock()
         self.event_file = (self.run/"observed.jsonl").open("w", buffering=1)
@@ -58,6 +58,8 @@ class Recorder:
                                      ("uav_servo/command", Int32MultiArray, "servo")):
                 self.subs.append(rospy.Subscriber(ns+topic, kind, self.callback, callback_args=(n, key),
                                                   queue_size=10, tcp_nodelay=True))
+            if not cfg["vision_enabled"]:
+                continue
             inputs = [message_filters.Subscriber(ns+topic, kind, queue_size=2, buff_size=2**24)
                       for topic, kind in (("camera/rgb/image_raw", Image), ("camera/rgb/camera_info", CameraInfo),
                                           ("precision/debug_image", Image), ("precision/target", LandingTarget))]

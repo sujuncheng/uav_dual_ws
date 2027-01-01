@@ -65,6 +65,17 @@ class TestGuidance(unittest.TestCase):
         self.guide = LandingGuide(self.params, vehicle, [0., 0., 1., 0.])
         self.t = 5.
 
+    def test_configured_landing_uses_surveyed_height_and_waypoint_heading(self):
+        for x, y, z, yaw in ((4., .3, -.43, 35.), (0., 0., -.18, -15.)):
+            cfg = dict(self.params, pad_z_m=z, yaw_offset_deg=90.)
+            guide = LandingGuide(cfg, {}, [x, y, 1.3, yaw], vision_enabled=False)
+            self.assertTrue(guide.locked)
+            guide.start_reference(pose(2., (x, y, 1.3), yaw))
+            np.testing.assert_allclose(guide.target, [x, y, z])
+            np.testing.assert_allclose(guide.aim_xy, [x, y])
+            self.assertEqual(guide.yaw_goal, yaw)
+            self.assertFalse(guide.target.flags.writeable)
+
     def pixels(self, sample, xy, z=0., yaw=0., ids=(2,)):
         """Generate ideal raw corner observations from a known world pose."""
         guide = self.guide

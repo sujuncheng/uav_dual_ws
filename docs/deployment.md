@@ -117,6 +117,8 @@ python3 scripts/vehicle.py servo config/vehicles/uav1
 
 ### 相机配置
 
+仅启用视觉降落或单独测试识别时需要相机配置。关闭任务视觉可跳到[两机共享的任务和测量文件](#两机共享的任务和测量文件)。
+
 先在各自的 `uav_base_ws` 中核对本机设备。以 1 号机为例，使用已建的机体目录。标定前关闭已有的相机节点。
 
 ```bash
@@ -154,7 +156,7 @@ bash start_vision.sh --local uav1 --view
 - **已经启动相机**　使用 `bash start_vision.sh --local uav1 --vision-only --view`。在同一本机 ROS Master 上，原图和 `CameraInfo` 各需要一个发布者，话题、帧名和内参需与所选档案一致，两条消息的时间戳需相同。退出识别后保留原相机。
 - **尚未标定**　使用 `bash start_vision.sh --base-vehicle ~/uav_base_ws/config/vehicles/uav_l --pixel-only --view`，将示例机体名替换为自己的目录。此组合只需该机 `camera/camera.yaml`。以[仓库样图](../src/precision_vision/data/aruco.png)的相对布局估算板心，忽略尺寸和内参，`metric_valid=false`，米制坐标为 `NaN`。此时 `/precision/camera_ready` 也保持 `false`，它表示已校验内参。缺少标定时默认模式会报错，只有显式选择 `--pixel-only` 才进入像素模式。
 - **无图形环境**　省略 `--view`。终端每秒报告一次识别状态。需要预览时使用带桌面或 X11 转发的终端，并安装 `ros-noetic-rqt-image-view`。
-- **退出**　按 `Ctrl+C`。测试结束后再运行 `bash start_physical.sh`。双机任务在投放点和返航起点接管悬停后分别开启识别。
+- **退出**　按 `Ctrl+C`。测试结束后再运行 `bash start_physical.sh`。双机任务启用视觉时，在投放点和返航起点接管悬停后分别开启识别。
 
 预览中的青色十字为参考中心，橙色圆圈为码板中心，绿色轮廓为实际识别出的码。`/precision/target` 的 `du` 向右为正，`dv` 向下为正。米制模式以标定主点为参考，像素模式以图像几何中心为参考。`metric_valid=true` 时，`center_camera` 表示从相机光心指向板心的向量，X 向右、Y 向下、Z 沿镜头朝前，单位为米。使用标定相机时，单个侧码会显示 `single_satellite`，只能估算板心像素，`metric_valid=false`。单机测试不依赖机体安装外参，不会输出 `map` 落点或控制指令。正式任务仍严格检查安装外参。
 
@@ -178,12 +180,12 @@ python3 src/precision_vision/scripts/detect_image.py /path/to/raw.png \
 
 ### 两机共享的任务和测量文件
 
-两台电脑上的 5 份场地文件必须一致。两机交换这些文件的摘要。底座硬件各自维护，启动器单独检查本机飞控、雷达、相机、舵机及控制器档案是否发生变化。参数变化时需重新核查并启动。
+两台电脑同步 `team.yaml`、`mission.yaml` 和 `precision.yaml`。开启视觉时还需同步两份码板配置。两机交换所用文件的摘要。底座硬件各自维护，启动器单独检查本机飞控、雷达、相机、舵机及控制器档案是否发生变化。参数变化时需重新核查并启动。
 
 | 场地目录中的文件 | 配置内容 |
 |---|---|
 | `team.yaml` | 每架机各有 `ip`、`base_vehicle` 两个字段 |
-| `mission.yaml` | `physical_verified`、`manual_takeoff`、`waypoint_arrival`、两机各自原点、去程航点、投放口目标、最小间距、地面等待和超时。由此自动生成倒序返航。初始化示例的准备时限为 180 秒 |
+| `mission.yaml` | `physical_verified`、`vision_enabled`、`return_after_delivery`、`manual_takeoff`、`waypoint_arrival`、两机各自原点、去程航点、投放口目标、最小间距、地面等待和超时。由此自动生成倒序返航。初始化示例的准备时限为 180 秒 |
 | `precision.yaml` | 等高粗调速度、进入精定位的距离、悬停采样帧数与时间窗、飞控位姿配对容差、离群判据、校位和移交高度、速度阈值。保留 `drop.enabled: true` 以使用带回执的投放机构。兼容旧档案中的单机字段，航点和投放只按双机任务执行 |
 | `uav1/vehicle.yaml`、`uav2/vehicle.yaml` | 各机投放点与起点共用的 `board` 实测尺寸与识别阈值 |
 
@@ -202,6 +204,25 @@ manual_takeoff:
 
 这些值只限制 `MANUAL_OUT` 期间的实测状态，不会改变飞行速度、目标高度、投放半径、双机间距或解锁前的地面检查。首个航点仍须在本机原点正上方。
 
+### 是否启用视觉识别
+
+在两台机载电脑的 `config/local/physical/mission.yaml` **顶层**写入相同的布尔值，与 `return_after_delivery` 同级。仿真使用 `config/local/mission.yaml`。旧档案没有此项时默认开启。更新代码不会改写本地档案。
+
+```yaml
+vision_enabled: false
+```
+
+- `true` 时保留码板粗调、多帧精定位和投放口偏移补偿。识别失败时不自动改用坐标降落。
+- `false` 时实机不启动相机和识别节点，不等待视觉就绪，无需相机标定或两份 `board` 配置。舵机照常运行。单独执行 `bash start_vision.sh` 仍会使用相机测试识别。
+- 关闭视觉时，日志仍使用 `ACQUIRE_TARGET`、`ACQUIRE` 和 `VISUAL_LAND` 作为双机同步阶段名。可根据 `Configured pad` 确认配置落点。以下坐标直接用作 `map` 中的落点。机体参考点对准 XY，不再补偿投放口。请按实际机构偏移核对投放位置。两次降落都沿用双机同步、校位缓降、飞控移交、落地和锁桨确认。定位偏差会直接影响落点。
+
+| 位置 | 本机 XY | `precision.yaml` 板面 Z | 航向 |
+|---|---|---|---|
+| 投放点 | `target` 前两个值 | `landing.target_pad_z_m` | `target[3]` |
+| 返航起点 | `(0, 0)` | `landing.pad_z_m` | 第一个航点的航向 |
+
+`origin_xy_m` 仅用于两机的场地坐标换算。`target[2]` 仍是巡航高度。程序缓降到板面 Z 加 `handoff_height_m` 后移交飞控。两机均运行 `bash start_physical.sh --validate` 可离线核对 `vision_enabled`、两处高度和 `profile`。
+
 ### 投放后是否返航
 
 在两台机载电脑的 `config/local/physical/mission.yaml` 顶层填写同一设置，与 `hold_s` 同级。启动时核对 `return_after_delivery` 和 `profile`。仿真使用 `config/local/mission.yaml` 中的同名参数。
@@ -210,7 +231,7 @@ manual_takeoff:
 return_after_delivery: false   # 单程，在目标点投放闭合后结束
 ```
 
-- `false` 时，两机仍须完成目标点视觉降落、锁桨、投放和闭合。收到两机闭合确认后，协调节点从 `CLOSE` 进入 `COMPLETE`，不等 `relaunch_delay_s`，不换控制器，不再次解锁。再次执行新任务前需按场地档案恢复起飞位置和定位原点。
+- `false` 时，两机仍须完成目标点降落、锁桨、投放和闭合。收到两机闭合确认后，协调节点从 `CLOSE` 进入 `COMPLETE`，不等 `relaunch_delay_s`，不换控制器，不再次解锁。再次执行新任务前需按场地档案恢复起飞位置和定位原点。
 - `true` 或未填写时，保留自动解锁和原路返航。请使用不加引号的布尔值。
 
 ### 航点到达条件
@@ -236,7 +257,7 @@ waypoint_arrival:
 
 ### 投放点与起点的静态码板
 
-**两台机载电脑需同时更新并编译。** 沿用现有场地文件。在每架机的 `target` 和起点各放一块固定、水平、与本机 `board` 尺寸一致的码板，共四块。两次进场共用识别和下降参数，分别核实板面高度和视场。投放点的 `target` XY 填预期板心，程序会自动补偿投放口偏移。
+**两台机载电脑需同时更新并编译。** 沿用现有场地文件。启用视觉时，在每架机的 `target` 和起点各放一块固定、水平、与本机 `board` 尺寸一致的码板，共四块。两次进场共用识别和下降参数，分别核实板面高度和视场。投放点的 `target` XY 填预期板心，程序会自动补偿投放口偏移。
 
 两台机载电脑的 `config/local/physical/precision.yaml` 都要按场地实测填写。在已有 `landing` 段内调整下列两项，保留其余参数。两项都是本机 `map` 中的**板面绝对 Z**，向上为正。若起飞前定位参考点离起点板面 18 cm，投放平台低 25 cm，则投放板面为 −0.18 − 0.25 = −0.43 m。
 
@@ -247,7 +268,7 @@ landing:
 ```
 
 - `ACQUIRE_TARGET` 用 `target_pad_z_m`，返航 `ACQUIRE` 用 `pad_z_m`。旧档案省略 `target_pad_z_m` 时，两处使用起点高度。两机共享这一对数值。配置文件由各机本地维护，`git pull` 不会更新它们。
-- 高度参与进场视场检查、粗调射线投影和精定位高度筛选。锁点后仍以各次视觉实测板面加 `handoff_height_m` 移交。若实测与预期一致且移交高度为 0.40 m，本例投放点和起点移交时的机体 `map` Z 分别为 −0.03 m、+0.22 m。
+- 启用视觉时高度参与进场视场检查、粗调射线投影和精定位高度筛选。移交参考高度为视觉实测板面加 `handoff_height_m`。关闭视觉时直接使用对应配置板面加 `handoff_height_m`。若实测与预期一致且移交高度为 0.40 m，本例投放点和起点移交时的机体 `map` Z 分别为 −0.03 m、+0.22 m。
 - 假设两处支撑脚到定位参考点的竖直距离相同，投放落稳时的**机体** Z 应为两板高度之差，本例为 −0.25 m。程序以此检查落稳、投放和返航换控。自动起飞的首个航点仍使用原 `target[2]`，无需扣减高差。核对机体落稳和移交位置都在各机围栏内。
 - 运行 `bash start_physical.sh --validate` 查看两个板面和投放落稳时的预计机体 Z，并比对两机的 `profile`。若在非机载电脑离线核对，指定 `--local uav1` 或 `--local uav2`。Gazebo 默认平地场景使用独立的 `config/local/precision.yaml`，两处板面保持 0。
 
@@ -255,10 +276,11 @@ landing:
 
 | 飞行模式 | 起点最小间距 | 投放点最小间距 |
 |---|---|---|
-| 单程 `return_after_delivery: false` | `min_separation_m` | `min_separation_m + 2 × max_radius_m` |
-| 返航 `return_after_delivery: true` 或省略 | `min_separation_m + 2 × max_radius_m` | `min_separation_m + 2 × max_radius_m` |
+| 关闭视觉，单程或返航 | `min_separation_m` | `min_separation_m` |
+| 视觉单程 `return_after_delivery: false` | `min_separation_m` | `min_separation_m + 2 × max_radius_m` |
+| 视觉返航 `return_after_delivery: true` 或省略 | `min_separation_m + 2 × max_radius_m` | `min_separation_m + 2 × max_radius_m` |
 
-每个视觉降落点都要给两架飞机分别留出 `max_radius_m` 的校位范围。单程不在起点视觉降落。两种模式都会检查各航段和飞行中的实际间距，锁定投放板后还会用校正后的机体 XY 复核末段。用 `bash start_physical.sh --validate` 离线查看不满足条件的区域、配置间距和要求值。
+每个视觉降落点都要给两架飞机分别留出 `max_radius_m` 的校位范围。单程不在起点视觉降落。所有模式都会检查各航段和飞行中的实际间距，锁定落点后还会用机体目标 XY 复核末段。关闭视觉时 `max_radius_m` 仍约束降落阶段的实际机体位置。用 `bash start_physical.sh --validate` 离线查看不满足条件的区域、配置间距和要求值。
 
 在场地 `precision.yaml` 的 `landing` 中设置以下参数。新建档案使用[当前模板](../src/precision_bringup/config/precision.yaml)。已部署档案请保留现场实测值，两机同步修改后重新校验摘要。
 
@@ -294,7 +316,7 @@ bash start_physical.sh --validate
 bash start_physical.sh --prepare
 ```
 
-程序检查底座档案和外设依赖，启动本机独立 Master 或复用与本机地址一致的空闲实机 Master，然后依次启动底座 LIO 与 MAVROS、控制器、相机、视觉和串口桥。程序检查数据新鲜度、锁桨、地面状态、围栏、定位状态和节点归属，等待对机联检。两机交换专用 `CHECK` 帧，核对机号、模式、任务摘要和投放航段。**两边均应看到“双向通信通过”**。联检不启动任务、不发布航点、不发舵机命令。通过后在确认落地锁桨的条件下关闭本次启动的进程。
+程序检查底座档案和外设依赖，启动本机独立 Master 或复用与本机地址一致的空闲实机 Master，然后依次启动底座 LIO 与 MAVROS、控制器和串口桥。开启视觉时还会启动相机和识别节点。程序检查数据新鲜度、锁桨、地面状态、围栏、定位状态和节点归属，等待对机联检。两机交换专用 `CHECK` 帧，核对机号、模式、任务摘要和投放航段。**两边均应看到“双向通信通过”**。联检不启动任务、不发布航点、不发舵机命令。通过后在确认落地锁桨的条件下关闭本次启动的进程。
 
 每台机器把收到的对方消息时间戳原样回传。发送方用本机单调时钟核对往返耗时，重复、乱序和过期回执不计数。双方开始确认后，至少再等 0.5 秒，并收到相隔至少 0.2 秒的有效回执。联检阶段短暂断流会在原启动期限内重新等待。对方重启 Master 时，允许重新注册本轮联检话题。正式飞行中的失联仍会中止任务。
 
@@ -308,10 +330,10 @@ bash start_physical.sh --prepare
 
 1. 两边重复本机预检和配对。1 号机生成本轮编号，2 号机回传确认。只有正式任务能协商任务编号，诊断模式无法与正式任务配对。
 2. 各自启动本机 pilot，1 号机额外启动 leader。任务先在地面向舵机发送初始化闭合命令并核实回执。确认双方都显示 `MANUAL_OUT` 后，两位飞手分别完成解锁和 OFFBOARD。请勿手动拉升或横移。两机均确认解锁、OFFBOARD 和本阶段的新 `HOVER/ready` 后才发出 `OUT_1`。两机在各自垂直首点稳定且都收到新鲜的 `IN_AIR` 后，才放行水平航段。
-3. 每段航点都要两机满足[航点到达条件](#航点到达条件)才继续。两机放行后，如果底座暂时撤回到达标志，本机在航点时限内保持原目标心跳并等待重新稳定。目标被取消或控制权丢失时中止。到达目标点后进入 `ACQUIRE_TARGET`，各机用新图像完成 `COARSE → FINE_SAMPLE → PAD_LOCKED`。两机锁定后才进入 `LAND_TARGET`，按降落航向补偿投放口位置，校位、缓降并移交飞控。任一机未锁定时都不会按原航点直接降落。两机均确认落地锁桨，且各自投放口与锁定板心的水平误差满足 `ground_xy_m` 后，才打开、等待并闭合。回执缺失时不会重发。
-4. 单程模式在第 3 步闭合确认后进入 `COMPLETE` 并退出。以下步骤仅适用于返航模式。`RESTART` 阶段两机均保持锁桨。启动器收到本机 `REPLACE_CONTROLLER` 后独立核对地面、锁桨、旧控制器身份与 `LANDED` 状态，只更换本次启动的控制器。定位、MAVROS、相机与串口持续运行。两台新控制器都进入 `WAIT_OFFBOARD` 且最短投放等待已满足，才进入自动返航流程。
-5. 两台飞控按下表完成自动交接。首个返航航点使用视觉校正和投放口补偿后的机体 XY、各自 `target[2]` 的高度及目标航向。两机均达到首点、稳定且飞控报告已在空中，才放行下一个航点。四个航点时，顺序为 `BACK_4 → BACK_3 → BACK_2 → BACK_1`。
-6. 两机回到 `BACK_1` 后进入 `ACQUIRE`，重新采样起点板心，机体参考点直接对准它。各机先切入 `POSE_REF` 并开启识别，依次显示 `COARSE`、`FINE_SAMPLE` 和 `PAD_LOCKED`。锁点后关闭识别，继续在各自校正后的位置悬停。双机都就绪后执行[最后校位和缓降](../README.md#固定码板降落)。两机确认落地锁桨及 `COMPLETE` 后，本轮进程按顺序退出。
+3. 每段航点都要两机满足[航点到达条件](#航点到达条件)才继续。两机放行后，如果底座暂时撤回到达标志，本机在航点时限内保持原目标心跳并等待重新稳定。目标被取消或控制权丢失时中止。到达目标点后进入 `ACQUIRE_TARGET`，开启视觉时用新图像完成 `COARSE → FINE_SAMPLE → PAD_LOCKED`，关闭时按配置直接进入 `PAD_LOCKED`。两机锁定后才进入 `LAND_TARGET`，校位、缓降并移交飞控。两机均确认落地锁桨，且各自水平误差满足 `ground_xy_m` 后，才打开、等待并闭合。视觉模式检查投放口到板心，固定坐标模式检查机体到目标点。回执缺失时不会重发。
+4. 单程模式在第 3 步闭合确认后进入 `COMPLETE` 并退出。以下步骤仅适用于返航模式。`RESTART` 阶段两机均保持锁桨。启动器收到本机 `REPLACE_CONTROLLER` 后独立核对地面、锁桨、旧控制器身份与 `LANDED` 状态，只更换本次启动的控制器。定位、MAVROS、已启用的相机与串口持续运行。两台新控制器都进入 `WAIT_OFFBOARD` 且最短投放等待已满足，才进入自动返航流程。
+5. 两台飞控按下表完成自动交接。首个返航航点使用本次投放的机体目标 XY、各自 `target[2]` 的高度及目标航向。两机均达到首点、稳定且飞控报告已在空中，才放行下一个航点。四个航点时，顺序为 `BACK_4 → BACK_3 → BACK_2 → BACK_1`。
+6. 两机回到 `BACK_1` 后进入 `ACQUIRE`，切入 `POSE_REF`。视觉模式重新采样起点板心，固定坐标模式使用本机原点。锁点后保持位置等待对机。双机都就绪后执行[最后校位和缓降](../README.md#固定码板降落)。两机确认落地锁桨及 `COMPLETE` 后，本轮进程按顺序退出。
 
 ### 如何判断起飞和落地
 
@@ -340,7 +362,7 @@ bash start_physical.sh --prepare
 | 地面确认 | `/mavros/extended_state` 更新不超过 1.30 秒、时间戳有效且 `landed_state=1`。状态过期与明确报告离地会分别记录 |
 | 高度 | 机体 `map` Z 与该平台预计落稳高度的偏差不超过 0.30 m。起点参考为 0，投放点参考为 `target_pad_z_m - pad_z_m` |
 | 速度 | `/mavros/local_position/velocity_local` 的三轴合速度不超过 0.15 m/s |
-| 水平位置 | 距该段起始机体参考点不超过 0.18 m。去程用本机原点，返航用视觉校正后的机体目标，投放口相对锁定板心的偏差还须满足 `ground_xy_m` |
+| 水平位置 | 距该段起始机体参考点不超过 0.18 m。去程用本机原点，返航用投放时的机体目标，投放位置还须满足所选模式的 `ground_xy_m` |
 
 **共同发令不保证两台飞控同时接受。** 任一机拒绝、响应超时或丢失控制权时，另一机可能已经解锁。任务不会自动重试、强制锁桨或继续发送返航航点。若出现 `ABORT`，两位飞手应立即核对各自模式、实际位置和解锁状态，按现场预案接管。任务不会因等待、再次解锁或切换 OFFBOARD 而恢复，也不会因中止自动发起降落。仍持有控制权且定位有效的底座可能继续保持原位置。不要在未确认两机均落地锁桨时停止底座、重启或开始下一轮任务。
 
@@ -407,9 +429,10 @@ bash start_physical.sh --cleanup  # 仅处理本机上一轮遗留底座，处�
 
 ```bash
 bash tests/run_physical_mock.sh --auto
+bash tests/run_physical_mock.sh --no-vision
 bash tests/run_physical_mock.sh --handover-fault
 bash tests/run_physical_mock.sh --arm-reject
 bash tests/run_physical_mock.sh
 ```
 
-四项测试都使用两套隔离网卡、两套 ROS Master 和真实底座控制器。模拟场地的投放板面为 −0.43 m，起点板面为 −0.18 m。正常任务逐机检查两次移交高度和机体落稳高度。模拟相机按各自底座档案发布原图与内参，生产视觉节点处理交替出现的空帧与码板帧，锁点后仅发布空帧。飞控、定位、飞手操作和舵机回执由测试程序模拟。自动入口测试还覆盖旧 ROS 环境污染、错误机号、未验收拒绝、无动作联检、自动换控和正常退出。正常场景模拟解锁后先升起、另一台飞控延迟确认。`--handover-fault` 模拟发令前失去地面确认，检查两机均未解锁。`--arm-reject` 模拟一台飞控拒绝解锁，检查没有自动重试或返航航点，并保留已解锁一侧的控制器。测试结果不能替代真实设备验收。
+这些测试都使用两套隔离网卡、两套 ROS Master 和真实底座控制器。模拟场地的投放板面为 −0.43 m，起点板面为 −0.18 m。正常任务逐机检查两次移交高度和机体落稳高度。`--no-vision` 移除测试档案的码板与标定文件，检查两次落点、移交高度和投放。启用视觉时，模拟相机按各自底座档案发布原图与内参，生产视觉节点处理交替出现的空帧与码板帧，锁点后仅发布空帧。飞控、定位、飞手操作和舵机回执由测试程序模拟。自动入口测试还覆盖旧 ROS 环境污染、错误机号、未验收拒绝、无动作联检、自动换控和正常退出。正常场景模拟解锁后先升起、另一台飞控延迟确认。`--handover-fault` 模拟发令前失去地面确认，检查两机均未解锁。`--arm-reject` 模拟一台飞控拒绝解锁，检查没有自动重试或返航航点，并保留已解锁一侧的控制器。测试结果不能替代真实设备验收。

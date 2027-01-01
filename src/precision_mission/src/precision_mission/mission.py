@@ -71,7 +71,7 @@ class PrecisionFlight:
                 raise StopMission("Lost final waypoint ownership")
             if io.stable() and io.navigation_fresh():
                 break
-            wait_tick(self.approach_deadline, "Unstable final goal before coarse alignment")
+            wait_tick(self.approach_deadline, "Unstable final goal before landing approach")
         self.switch_to_reference()
         end = min(self.approach_deadline, time.monotonic() + .75)
         pose, _ = io.check(("HOVER",))
@@ -88,9 +88,19 @@ class PrecisionFlight:
     def acquire(self, waypoint, *, phase="ACQUIRE", offset_flu=(0., 0.)):
         io = self.link
         cfg = approach_settings(self.landing, target=phase == "ACQUIRE_TARGET")
-        guide = LandingGuide(cfg, self.vehicle, waypoint, max_lead=io.max_lead, offset_flu=offset_flu)
+        vision = self.route.get("vision_enabled", True)
+        guide = LandingGuide(cfg, self.vehicle, waypoint, max_lead=io.max_lead, offset_flu=offset_flu,
+                             vision_enabled=vision)
         io.begin_approach(cfg)
         io.phase(phase)
+        if not vision:
+            self.approach_deadline = time.monotonic() + cfg["tracking_timeout_s"]
+            hold = self.begin_hold(guide)
+            pose, _ = io.check(("POSE_REF",))
+            self.lock_reference(guide, pose, hold.reference, rospy.Time.from_sec(pose.stamp))
+            rospy.loginfo("Configured pad %s XYZ=(%.3f, %.3f, %.3f), heading %.2f deg, vision disabled",
+                          phase, *guide.target, guide.yaw_goal)
+            return guide
         rospy.loginfo("Pad %s expected map Z=%.3f m, tolerance=%.3f m",
                       phase, cfg["pad_z_m"], cfg["max_plane_error_m"])
         self.approach_deadline = time.monotonic() + cfg["coarse_timeout_s"]
@@ -117,16 +127,11 @@ class PrecisionFlight:
                     self.approach_deadline = time.monotonic() + cfg["acquire_timeout_s"]
                     sampling_started = True
                 if guide.locked:
-                    io.check_approach()
-                    guide.start_reference(pose, hold.reference)
-                    io.check_position((*guide.aim_xy, guide.target[2]+cfg["handoff_height_m"]))
-                    self.approach_deadline = time.monotonic() + cfg["tracking_timeout_s"]
-                    io.publish_pad(frames[-1].header.stamp, guide.target)
+                    self.lock_reference(guide, pose, hold.reference, frames[-1].header.stamp)
                     rospy.loginfo("Fixed pad map XYZ=(%.3f, %.3f, %.3f), yaw %.2f deg, "
                                   "%d/%d inliers, span %.3f s, max radius %.3f m",
                                   *guide.target, guide.yaw_deg, guide.count,
                                   len(guide.samples), guide.span, guide.scatter)
-                    io.phase("PAD_LOCKED")
                     return guide
                 if hold.reason.startswith("outside_pad_area"):
                     rospy.logwarn_throttle(2., "Rejected map pad: %s", hold.reason)
@@ -135,6 +140,15 @@ class PrecisionFlight:
                 wait_tick(self.approach_deadline, "No stable landing pad in %s: %s" % (hold.phase, hold.reason))
         finally:
             io.enable.publish(False)
+
+    def lock_reference(self, guide, pose, reference, stamp):
+        io = self.link
+        io.check_approach()
+        guide.start_reference(pose, reference)
+        io.check_position((*guide.aim_xy, guide.target[2]+guide.cfg["handoff_height_m"]))
+        self.approach_deadline = time.monotonic() + guide.cfg["tracking_timeout_s"]
+        io.publish_pad(stamp, guide.target)
+        io.phase("PAD_LOCKED")
 
     def hold_for_peer(self, guide):
         """Keep the corrected reference alive throughout the ACQUIRE barrier."""

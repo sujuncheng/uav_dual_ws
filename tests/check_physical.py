@@ -21,12 +21,16 @@ def check(condition, reason):
         raise RuntimeError(reason)
 
 
-def inspect_graphs(masters):
+def inspect_graphs(masters, vision=True):
     for name in NAMES:
         pubs = dict(masters[name].getSystemState()[0])
         index = name[-1]
         for endpoint in ("raw", "info"):
-            check(pubs.get("/down"+index+"/"+endpoint) == ["/uav_cam_node"], "Wrong camera profile")
+            check(pubs.get("/down"+index+"/"+endpoint, []) == (["/uav_cam_node"] if vision else []),
+                  "Wrong camera profile")
+        if not vision:
+            check(not pubs.get("/precision/target") and not pubs.get("/precision/camera_ready"),
+                  "Unexpected vision publishers")
         check(not pubs.get("/usb_cam/image_raw"), "Unexpected fallback to default image topic")
         check(pubs.get("/dual/step") == ["/leader"], "Missing leader")
         check(pubs.get("/uav2/progress") == ["/uav2/pilot"], "Missing peer progress")
@@ -211,7 +215,7 @@ def automatic(site, run, launch, masters, fault):
                 if not expect_abort and task.poll() not in (None, 0):
                     raise RuntimeError(name+" "+label+" failed: "+(run/(name+"_"+label+".log")).read_text()[-1600:])
             if label == "auto" and not checked and "MANUAL_OUT" in (run/"uav1_auto.log").read_text():
-                inspect_graphs(masters)
+                inspect_graphs(masters, site.cfg["vision_enabled"])
                 checked = True
                 print("[mock] two one-command starts, cross-master topic isolation PASS")
             if all(t.poll() is not None for t in tasks.values()):
@@ -325,7 +329,10 @@ def verify_result(site, path, run, controllers=None):
         cursor = 0
         for i, pad in enumerate(bench_pads(name, route)[:len(expected_z)]):
             x, y, z, yaw = land[i]
-            if i == 0:
+            if not site.cfg["vision_enabled"]:
+                point = route.target if i == 0 else route.outbound[0]
+                pad = dict(pad, pad_xy_m=point[:2], pad_yaw_deg=point[3])
+            elif i == 0:
                 dx, dy = route.vehicle["servo"]["position_flu_m"][:2]
                 a = math.radians(yaw)
                 x, y = x+dx*math.cos(a)-dy*math.sin(a), y+dx*math.sin(a)+dy*math.cos(a)
@@ -341,6 +348,9 @@ def verify_result(site, path, run, controllers=None):
                   "Controller did not release yaw during descent")
             required = [acquire, "COARSE", "FINE_SAMPLE", "PAD_LOCKED", "ALIGN", "DESCEND",
                         "SETTLE", "HANDOFF", locked]
+            if not site.cfg["vision_enabled"]:
+                check("phase COARSE" not in leg and "phase FINE_SAMPLE" not in leg, "Unexpected image acquisition")
+                del required[1:3]
             phases = [s[6:] for s in leg if s.startswith("phase ") and s[6:] in required]
             check(phases == required, "Unexpected landing sequence: "+str(phases))
         check(sum(s.startswith("mock operator ready") for s in log) == 1, "Return needed operator input")
@@ -370,7 +380,7 @@ def verify_result(site, path, run, controllers=None):
                       "ARM_BACK", "ACQUIRE", "VISUAL_LAND"):
             check(any(e.get("vehicle") == name and e["stage"] == stage and e["event"] == "READY"
                       for e in events), "Skipped launch readiness")
-    print("[mock] PASS ", "two visual landings and two controllers per aircraft" if returning else
+    print("[mock] PASS ", "two landings and two controllers per aircraft" if returning else
           "both aircraft disarmed at target, one release and close each, no replacement or rearm")
 
 

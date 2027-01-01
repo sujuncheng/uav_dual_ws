@@ -26,6 +26,12 @@ classic="$px4/Tools/simulation/gazebo-classic/sitl_gazebo-classic"
 python3 scripts/scene.py "$run" "$classic/models" "$mission" "$sim" --missing "$missing" --start-mode "$8"
 read -r auto <"$run/sim_auto_start"
 [[ "$auto" == true || "$auto" == false ]] || exit 2
+read -r vision <"$run/vision_enabled"
+[[ "$vision" == true || "$vision" == false ]] || exit 2
+if [[ "$vision" == false && ( "$view" == both || "$view" == debug ) ]]; then
+    echo '[SITL] 已关闭视觉识别，仅显示仿真相机原图'
+    view=raw
+fi
 precision=$(ROS_HOME="$run/ros" rospack find precision_bringup)
 export GAZEBO_MODEL_PATH="$run/models:$precision/models:$GAZEBO_MODEL_PATH"
 unset ROS_HOSTNAME ROS_NAMESPACE
@@ -119,7 +125,7 @@ rosrun rosout rosout __name:=rosout >"$run/rosout.log" 2>&1 &
 rosout=$!
 export DUAL_SITL_RUN="$run"
 roslaunch --sigint-timeout=4 --sigterm-timeout=2 dual_mission field.launch \
-    run:="$run" gui:="$gui" >"$run/platform.log" 2>&1 &
+    run:="$run" gui:="$gui" vision_enabled:="$vision" >"$run/platform.log" 2>&1 &
 launch=$!
 run_task python3 scripts/check_field.py "$run" "$launch"
 show_image() {
@@ -140,7 +146,7 @@ if [[ "$check" == true ]]; then
 else
     if [[ "$auto" == false ]]; then
         run_task python3 scripts/wait_for_start.py "$launch"
-        # Recheck topic ownership and both cameras before creating the two pilots.
+        # Recheck the active topics before creating the two pilots.
         run_task python3 scripts/check_field.py "$run" "$launch"
     fi
     run_task bash scripts/fly.sh "$run" "$fault" "$view"

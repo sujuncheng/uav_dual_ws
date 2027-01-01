@@ -30,13 +30,16 @@ def main():
         raise SystemExit("Requires isolated test environment")
     run = Path("/proc/1/fd/7")
     args = ["--base-vehicle", str(folder/name/"lio"), str(folder/name/"vehicle.yaml"), str(folder/"precision.yaml")]
+    vision = yaml.safe_load((folder/"mission.yaml").read_text())["vision_enabled"]
+    if not vision:
+        args.insert(0, "--servo-only")
     if sys.argv[1:] == ["--physical", "--check-only", *args]:
         return
     if sys.argv[1:] != ["--physical", *args]:
         raise SystemExit("Invalid peripheral profile")
     children = []
     try:
-        for node in ("uav_cam_node", "precision_vision", "uav_servo_serial"):
+        for node in (("uav_cam_node", "precision_vision", "uav_servo_serial") if vision else ("uav_servo_serial",)):
             with (run/(name+"_"+node+".log")).open("a") as log:
                 children.append(subprocess.Popen([sys.executable, "tests/mock_devices.py", name, node],
                                                  stdout=log, stderr=subprocess.STDOUT))

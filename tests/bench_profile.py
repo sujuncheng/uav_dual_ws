@@ -80,11 +80,16 @@ if __name__ == "__main__":
     if not (target.parent == Path("/tmp") and target.name == "dual_bench"
             and Path("/proc/self/uid_map").read_text().split()[2:] == ["1"]):
         raise SystemExit("Requires private physical interface test namespace")
-    make_profile(target, sys.argv[2] if len(sys.argv) == 3 else None)
+    make_profile(target, sys.argv[2] if len(sys.argv) >= 3 else None)
     config = read(target/"mission.yaml")
     config["physical_verified"] = True
     if "--target-only" in sys.argv[3:]:
         config["return_after_delivery"] = False
+    if "--no-vision" in sys.argv[3:]:
+        config["vision_enabled"] = False
+        for name in NAMES:
+            (target/name/"lio/camera/intrinsics.yaml").unlink()
+            (target/name/"vehicle.yaml").unlink()
     # Neither return height can be inferred from the departure point or peer.
     config["uav1"]["target"][2] = 1.15
     config["uav2"]["target"][2] = 1.45

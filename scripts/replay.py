@@ -17,6 +17,7 @@ def lines(path):
 def payload(run):
     result = json.loads((run/"result.json").read_text())
     cfg = yaml.safe_load((run/"mission.yaml").read_text())
+    vision = cfg.get("vision_enabled", True)
     pads = yaml.safe_load((run/"simulation.yaml").read_text())
     flights = []
     for name in ("uav1", "uav2"):
@@ -38,7 +39,8 @@ def payload(run):
                 continue
             states.append([round(event["t"], 3), key, value])
         goals = [world(e["xyz"]) for e in obs if e["event"] == "goal"]
-        flights.append(dict(goals=goals[:len(aircraft["waypoints"])+1], pad=world(pads[name]["pad_xy_m"]),
+        home = world(pads[name]["pad_xy_m"]) if vision else [x, y]
+        flights.append(dict(goals=goals[:len(aircraft["waypoints"])+1], pad=home,
                             target=world(aircraft["target"]), states=states, metrics=result["vehicles"][name]))
     gates = [[round(e["t"], 3), e["stage"], e["event"], e.get("vehicle")]
              for e in lines(run/"events.jsonl")]
@@ -47,7 +49,7 @@ def payload(run):
     if not data or gates[-1][2] != "DONE":
         raise ValueError("A complete, verified SITL session is required")
     return dict(flights=flights, gates=gates, samples=data, hold=cfg["hold_s"],
-                returning=cfg.get("return_after_delivery", True),
+                returning=cfg.get("return_after_delivery", True), vision=vision,
                 delay=cfg["relaunch_delay_s"], closest=result["minimum_separation_m"])
 
 

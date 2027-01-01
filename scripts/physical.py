@@ -86,6 +86,7 @@ def main():
         if camera:
             print("[camera] %s %s  %s + %s  id=%s" % (aircraft, camera["calibration_file"],
                   camera["image_topic"], camera["info_topic"], camera["digest"]))
+        if aircraft in site.connections:
             link = site.connections[aircraft]
             print("[base] %s fcu=%s system=%d servo=%s channel=%d control=%s" %
                   (aircraft, link["fcu_url"], link["target_system_id"], route.vehicle["servo"]["port"],
@@ -93,6 +94,8 @@ def main():
     print("[physical] profile=%s verified=%s" % (site.digest, site.cfg["physical_verified"]))
     returning = site.cfg["return_after_delivery"]
     if args.mode in ("validate", "start", "prepare") or args.pilot:
+        print("[physical] vision_enabled=" + ("true  视觉识别降落" if site.cfg["vision_enabled"] else
+                                               "false  使用配置坐标和板面高度，跳过相机及识别"))
         print("[physical] return_after_delivery=" + ("true  投放闭合后自动解锁返航" if returning else
                                                        "false  投放闭合后在目标点结束，不再起飞"))
     if args.mode in ("validate", "start", "prepare"):
@@ -113,7 +116,7 @@ def main():
         print("[physical] MANUAL_OUT 生效上限  XY %.2f m  map Z %.2f m  合速度 %.2f m/s" %
               (limits["max_xy_m"], limits["max_z_m"], limits["max_speed_mps"]))
         if name:
-            print("[physical] 仅核对本机底座。对机围栏和投放补偿后的末段间距将在两机联检时核对。")
+            print("[physical] 仅核对本机底座。对机围栏和末段间距将在两机联检时核对。")
         print("离线任务配置检查通过。未连接 ROS，未核实设备或授权飞行。")
         return 0
     if args.mode in ("status", "cleanup"):
@@ -150,12 +153,11 @@ def component(args, site, name):
         check_idle(controller_only=True)
         rospy.signal_shutdown("Peripheral ground checks complete")
         os.execvp("rosrun", ["rosrun", "precision_bringup", "peripherals.py", "--physical",
-                             "--base-vehicle", str(site.base_vehicle(name)),
-                             str(site.folder/name/"vehicle.yaml"), str(site.folder/"precision.yaml")])
+                             *site.peripheral_args(name)])
     if args.check:
         rospy.init_node("dual_readonly_check", anonymous=True)
         check_platform(site, name)
-        check_idle()
+        check_idle(vision_enabled=site.cfg["vision_enabled"])
         print("[physical] %s 本机只读检查通过，未发送控制指令。" % name)
         return 0
     role = "leader" if args.mode == "leader" or args.check_pair == "uav1" else name
@@ -171,11 +173,11 @@ def component(args, site, name):
         rospy.init_node(caller.split("/")[-1], argv=[sys.argv[0]])
         if rospy.get_name() != caller:
             raise RuntimeError("Unexpected pilot/leader namespace")
-        check_idle()
+        check_idle(vision_enabled=site.cfg["vision_enabled"])
         if args.check_pair:
             timeout = site.cfg["startup_timeout_s"] if args.expected_profile else 45.
             token = check_pair(site, timeout, negotiate=bool(args.session_file))
-            check_idle()
+            check_idle(vision_enabled=site.cfg["vision_enabled"])
             if args.session_file:
                 site.authorize(token)
                 with args.session_file.open("x") as fp:
