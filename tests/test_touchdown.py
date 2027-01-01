@@ -99,6 +99,27 @@ class TestTouchdown(unittest.TestCase):
         with self.assertRaisesRegex(StopMission, "motion"):
             self.pilot.touchdown(True)
 
+    def test_lower_platform_offsets_only_target_rest_checks(self):
+        # The measured plane can be biased. Never feed that error into the rest reference
+        # or the altitude of the next outbound-to-home waypoint.
+        self.pilot.landing = dict(pad_z_m=-.18, target_pad_z_m=-.43)
+        self.pilot.acquire = Mock(return_value=SimpleNamespace(
+            target=np.array([2.08, -.5, -.55]), aim_xy=(2., -.5), yaw_goal=0.))
+        self.io.check_position = Mock()
+        self.pilot.track = self.pilot.land_request = Mock()
+        with patch("dual_mission.flight.rospy.loginfo"):
+            self.pilot.visual_land(target=True)
+        self.assertAlmostEqual(self.io.delivery_fix.ground_z_m, -.25)
+        self.assertEqual(self.io.delivery_fix.departure, (2., -.5, 1.3, 0.))
+        self.sample(z=.10)
+        self.assertFalse(self.pilot.touchdown(True))
+        self.sample(z=-.33)
+        self.assertTrue(self.pilot.touchdown(True))
+        self.assertTrue(self.io.ground_check(True, "LANDED"))
+        self.sample(z=-.33, xy=(.03, -.03))
+        with self.assertRaisesRegex(StopMission, "height.*expected_z=0.0000"):
+            self.pilot.touchdown(False)
+
     def test_settling_cannot_outlive_original_timeout(self):
         self.sample(speed=.17)
         self.assertFalse(self.pilot.touchdown(True))

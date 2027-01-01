@@ -16,6 +16,17 @@ MODELS = PX4/"Tools/simulation/gazebo-classic/sitl_gazebo-classic/models"
 
 @unittest.skipUnless(MODELS.is_dir(), "PX4 Gazebo Classic models unavailable")
 class TestField(unittest.TestCase):
+    def test_flat_world_rejects_a_lower_target_in_the_simulation_profile(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            run = Path(tmp)
+            sources = sim_templates(CTRL)
+            params = read(sources["precision.yaml"])
+            params["landing"]["target_pad_z_m"] = -.25
+            sources["precision.yaml"] = run/"sim_precision.yaml"
+            save(sources["precision.yaml"], params)
+            with self.assertRaisesRegex(ValueError, "Flat Gazebo world"):
+                prepare(run, MODELS, sources, PRECISION)
+
     def test_iris_line_of_sight(self):
         for offset in ([.108, .0, -.01], [.108, .006, -.012], [.0, .0, -.08]):
             validate_mount(MODELS, "uav1", {"position_flu_m": offset}, 1.3)

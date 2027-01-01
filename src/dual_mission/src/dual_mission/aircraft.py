@@ -122,6 +122,7 @@ class DeliveryFix:
     """Local board centre for release, and airframe waypoint for the return ascent."""
     pad_xy: tuple
     departure: tuple
+    ground_z_m: float = 0.
 
 
 class GroundLink(Link):
@@ -176,15 +177,17 @@ class GroundLink(Link):
 
     def rest_error(self, pose, speed, target, *, departure_xy=None, home_xy=None):
         """Check geometry independently of the disarm and controller interlocks."""
-        if abs(pose.xyz[2]) > .30 or speed > .15:
-            return "Unexpected motion or height on ground: z=%.4fm speed=%.4fm/s" % (pose.xyz[2], speed)
+        if target and self.delivery_fix is None:
+            return "Missing visual delivery fix"
+        expected_z = self.delivery_fix.ground_z_m if target else 0.
+        if abs(pose.xyz[2] - expected_z) > .30 or speed > .15:
+            return "Unexpected motion or height on ground: z=%.4fm expected_z=%.4fm speed=%.4fm/s" % (
+                pose.xyz[2], expected_z, speed)
         if departure_xy is not None:
             dxy = distance(pose.xyz, departure_xy)
             if dxy > .18:
                 return "Return airframe outside departure radius: dxy=%.4fm" % dxy
         if target:
-            if self.delivery_fix is None:
-                return "Missing visual delivery fix"
             outlet = pose.xyz + pose.rotation @ self.servo["position_flu_m"]
             dxy = distance(outlet, self.delivery_fix.pad_xy)
             if dxy > self.cfg["ground_xy_m"]:

@@ -97,7 +97,9 @@ def load_precision(path, vehicle):
     # Old physical profiles used a velocity PI loop and held their existing heading.
     for old in ("loss_timeout_s", "kp_xy", "ki_xy", "damping_xy"):
         landing.pop(old, None)
-    defaults = dict(coarse_timeout_s=12., coarse_speed_mps=.15, coarse_tolerance_m=.10,
+    # Older profiles have one board plane. Only an omitted target height inherits it.
+    defaults = dict(target_pad_z_m=landing.get("pad_z_m"),
+                    coarse_timeout_s=12., coarse_speed_mps=.15, coarse_tolerance_m=.10,
                     sample_window_s=3., min_sample_span_s=.35, max_sample_gap_s=.35, max_scatter_m=.045,
                     max_pose_skew_s=.055, align_yaw=False, yaw_offset_deg=0.,
                     max_yaw_scatter_deg=5., max_yaw_rate_deg_s=15., yaw_tolerance_deg=5.,
@@ -119,6 +121,7 @@ def load_precision(path, vehicle):
         number(landing[name], name, .01, .5)
     integer(landing["stable_poses"], "stable_poses", 2, 100)
     number(landing["pad_z_m"], "pad_z_m")
+    number(landing["target_pad_z_m"], "target_pad_z_m")
     for name in ("coarse_timeout_s", "acquire_timeout_s", "tracking_timeout_s", "stable_s"):
         number(landing[name], name, 0.05, 600)
     for name in ("handoff_height_m", "max_radius_m", "max_plane_error_m"):
@@ -143,6 +146,11 @@ def load_precision(path, vehicle):
             landing["handoff_height_m"] + vehicle["camera"]["position_flu_m"][2] <= 0.10):
         raise ValueError("Need clearance for the camera at handoff")
     return {"drop": {"enabled": True}, "landing": landing}
+
+
+def approach_settings(landing, *, target):
+    """Give each acquisition its own expected plane without changing the return profile."""
+    return dict(landing, pad_z_m=landing["target_pad_z_m" if target else "pad_z_m"])
 
 
 def check_view(vehicle, landing, height, center_flu=(0., 0.)):

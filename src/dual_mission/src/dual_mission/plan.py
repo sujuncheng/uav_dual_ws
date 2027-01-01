@@ -3,7 +3,7 @@ from dataclasses import dataclass
 import math
 from pathlib import Path
 
-from precision_mission.config import check_view, fields, load_precision, load_vehicle, vector
+from precision_mission.config import approach_settings, check_view, fields, load_precision, load_vehicle, vector
 from precision_mission.geometry import body_xy
 from precision_mission.guard import check_reference_limits
 from precision_vision.model import load_yaml, number
@@ -157,20 +157,32 @@ def mission_settings(mission_file, *, physical=False):
     return cfg
 
 
+def target_ground_z(landing):
+    """Resting airframe map Z, assuming the same gear clearance on both platforms."""
+    return landing["target_pad_z_m"] - landing["pad_z_m"]
+
+
 def check_approach(route, landing, fence):
     radius = landing["max_radius_m"]
     if distance(route.outbound[-1], route.target) > radius:
         raise ValueError("Compensated delivery waypoint outside target landing area")
     outlet = route.vehicle["servo"]["position_flu_m"]
     for label, point, offset in (("Home", route.outbound[0], None), ("Target", route.target, outlet)):
-        height = point[2] - landing["pad_z_m"]
-        if height <= landing["handoff_height_m"] + .08:
+        target = label == "Target"
+        cfg = approach_settings(landing, target=target)
+        height = point[2] - cfg["pad_z_m"]
+        if height <= cfg["handoff_height_m"] + .08:
             raise ValueError(label + " waypoint too low for vision")
+        rest_z = target_ground_z(landing) if target else 0.
+        handoff_z = cfg["pad_z_m"] + cfg["handoff_height_m"]
+        for part, z in (("rest", rest_z), ("handoff", handoff_z)):
+            if not fence["z_min"] <= z <= fence["z_max"]:
+                raise ValueError(f"{label} {part} map Z={z:.3f} m outside controller fence")
         if "camera" in route.vehicle:
             # The coarse approach starts over the offset waypoint and ends near the board centre.
-            check_view(route.vehicle, landing, height)
+            check_view(route.vehicle, cfg, height)
             if offset is not None:
-                check_view(route.vehicle, landing, height, offset)
+                check_view(route.vehicle, cfg, height, offset)
         for axis, value in zip("xy", point):
             if value-radius < fence[axis+"_min"] or value+radius > fence[axis+"_max"]:
                 raise ValueError(label + " visual approach outside controller fence")

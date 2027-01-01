@@ -11,7 +11,7 @@ import time
 
 import rosgraph
 
-from bench_profile import bench_pads
+from bench_profile import TARGET_REST_Z, bench_pads
 from dual_mission.plan import NAMES
 from dual_mission.site import load_site
 
@@ -303,6 +303,8 @@ def verify_result(site, path, run, controllers=None):
         land = [tuple(map(float, s.split()[2:])) for s in log if s.startswith("land request")]
         route = site.routes[name]
         check(len(land) == 2, "Expected two landing requests")
+        check([float(s.split()[-1]) for s in log if s.startswith("touchdown z ")] == [TARGET_REST_Z, 0.],
+              "Touchdowns did not use the two platform elevations")
         check("invalid free-yaw output" not in log, "Controller did not hold XYZ")
         cursor = 0
         for i, pad in enumerate(bench_pads(name, route)):
@@ -312,7 +314,7 @@ def verify_result(site, path, run, controllers=None):
                 a = math.radians(yaw)
                 x, y = x+dx*math.cos(a)-dy*math.sin(a), y+dx*math.sin(a)+dy*math.cos(a)
             check(math.dist((x, y), pad["pad_xy_m"]) < .04, "Missed bench pad %d" % i)
-            check(abs(z-site.landing["handoff_height_m"]) <= .05 and
+            check(abs(z-pad["pad_z_m"]-site.landing["handoff_height_m"]) <= .05 and
                   abs(yaw-pad["pad_yaw_deg"]) < 2., "Unexpected handoff height or approach yaw")
             acquire, locked = (("ACQUIRE_TARGET", "TARGET_LOCKED"), ("ACQUIRE", "HOME_LOCKED"))[i]
             end = log.index("phase "+locked, cursor)+1

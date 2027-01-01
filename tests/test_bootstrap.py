@@ -172,6 +172,7 @@ class TestManagedDeployment(unittest.TestCase):
 
     def test_failed_ground_evidence_keeps_controller_mavros_and_master(self):
         app = Deployment.__new__(Deployment)
+        app.site = load_site(self.folder)
         app.processes = {k: Mock() for k in ("pilot", "controller", "lio", "roscore", "peripherals")}
         for child in app.processes.values():
             child.poll.return_value = None

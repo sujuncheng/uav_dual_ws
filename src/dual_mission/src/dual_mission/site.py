@@ -10,7 +10,7 @@ from precision_vision.model import load_yaml, number
 
 from .bootstrap import NAMES, team_addresses
 from .config_paths import legacy_site, populate, site_templates, vehicle_directory
-from .plan import check_approach, check_separation, make_route, mission_settings
+from .plan import check_approach, check_separation, make_route, mission_settings, target_ground_z
 
 
 def create_site(folder):
@@ -84,6 +84,10 @@ class Site:
     def control_file(self, name):
         return self.base_vehicle(name)/"control.yaml"
 
+    @property
+    def target_ground_z(self):
+        return target_ground_z(self.landing)
+
     def fingerprint(self, name):
         # Capture at load time. Later checks compare fresh settings with the startup snapshot.
         return self.digest+"_"+self.hardware_ids[name]
@@ -131,7 +135,7 @@ def load_site(path, local_name=None):
         routes[name] = make_route(name, cfg[name], vehicle, fence)
         landing = load_precision(folder/"precision.yaml", vehicle)["landing"]
         if abs(landing["pad_z_m"]) > .30:
-            raise ValueError("This mission requires flat, same-level landing areas")
+            raise ValueError("Home pad_z_m must be within 0.30 m of the takeoff map origin")
         if not peer:
             check_approach(routes[name], landing, fence)
     # The leader verifies the final segment with the peer's compensated XY during CHECK and PREPARE.

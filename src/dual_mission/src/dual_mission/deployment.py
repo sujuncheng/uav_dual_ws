@@ -183,7 +183,7 @@ class Deployment:
         check_fcu(self.master, self.site, self.name)
         self.run_check("inputs", [sys.executable, self.base/"scripts/check_inputs.py", "physical",
                                   self.control], 18)
-        check_idle(controller_only=True)
+        check_idle(controller_only=True, ground_zs=(self.site.target_ground_z if returning else 0.,))
         self.launch("controller", ["roslaunch", "--wait", "uav_ctrl", "ctrl.launch",
                                    "config_file:="+str(self.control), "if_physical:=true",
                                    "use_ext_odom:=true", "sim_auto_start:=false"])
@@ -244,7 +244,7 @@ class Deployment:
         self.healthy()
         if check_platform(self.site, self.name, owner=self.owner) != self.controller:
             raise RuntimeError("拒绝更换其他控制器")
-        check_idle(controller_only=True)
+        check_idle(controller_only=True, ground_zs=(self.site.target_ground_z,))
         state = rospy.wait_for_message("/uav_ctrl/state", String, timeout=2.)
         if state._connection_header.get("callerid") != "/uav_ctrl_node" or state.data != "LANDED":
             raise RuntimeError("未确认本机控制器已进入 LANDED")
@@ -309,7 +309,7 @@ class Deployment:
             if "controller" in self.processes or ("lio" in self.processes and
                                                   self.processes["lio"].poll() is None):
                 # Never dismantle the physical control stack with missing/airborne telemetry.
-                check_idle(timeout=4., controller_only=True)
+                check_idle(timeout=4., controller_only=True, ground_zs=(0., self.site.target_ground_z))
                 if self.controller and self.processes.get("controller") and (
                         self.processes["controller"].poll() is None and
                         self.master.lookupNode("/uav_ctrl_node") != self.controller):

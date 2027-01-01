@@ -52,7 +52,7 @@ def start_controller(site, name, master):
     ensure_unused(master, "/uav_ctrl_node")
     check_fcu(master, site, name)
     rospy.init_node("dual_controller_check", anonymous=True)
-    check_idle(controller_only=True)
+    check_idle(controller_only=True, ground_zs=(0., site.target_ground_z))
     rospy.signal_shutdown("Ground checks complete")
     os.execvp("bash", ["bash", "scripts/physical_controller.sh", str(site.control_file(name))])
 
@@ -91,6 +91,9 @@ def main():
                   (aircraft, link["fcu_url"], link["target_system_id"], route.vehicle["servo"]["port"],
                    route.vehicle["servo"]["channel"], site.control_file(aircraft)))
     print("[physical] profile=%s verified=%s" % (site.digest, site.cfg["physical_verified"]))
+    if args.mode in ("validate", "start", "prepare"):
+        print("[physical] 板面 map Z 起点 %.3f m，target %.3f m，投放点落稳时预计机体 map Z %.3f m" %
+              (site.landing["pad_z_m"], site.landing["target_pad_z_m"], site.target_ground_z))
     if args.expected_profile and (name is None or args.expected_profile != site.fingerprint(name)):
         raise RuntimeError("启动期间配置发生变化，请重新检查两机参数")
     if args.mode == "validate":

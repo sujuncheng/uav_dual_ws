@@ -6,6 +6,7 @@ import rospy
 from precision_mission.link import StopMission, now, rpc
 from precision_mission.mission import PrecisionFlight
 from .aircraft import DeliveryFix, samples_after_lock
+from .plan import target_ground_z
 
 
 class RoundTrip(PrecisionFlight):
@@ -128,7 +129,8 @@ class RoundTrip(PrecisionFlight):
             # Retain the route's cruise height and heading, but ascend over the corrected XY.
             departure = (*guide.aim_xy, *point[2:])
             io.check_position(departure[:3])
-            io.delivery_fix = DeliveryFix(tuple(guide.target[:2]), departure)
+            # The expected resting height comes from the surveyed step, independent of visual depth.
+            io.delivery_fix = DeliveryFix(tuple(guide.target[:2]), departure, target_ground_z(self.landing))
             rospy.loginfo("Delivery pad XY=(%.3f, %.3f), airframe XY=(%.3f, %.3f), yaw %.2f deg",
                           *io.delivery_fix.pad_xy, *guide.aim_xy, guide.yaw_goal)
         else:

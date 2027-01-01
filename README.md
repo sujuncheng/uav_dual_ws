@@ -156,7 +156,7 @@ bash start_sim.sh --mission docs/results/variant.yaml --gui --view both
 两机共用所选配置的 `landing` 段。仿真默认读取 `config/local/precision.yaml`，实机读取场地目录中的 `precision.yaml`。每架机独立计算本机的 `map` 坐标，图像和板心均留在本机。
 
 1. **接管悬停**。两机通过去程末点后进入 `ACQUIRE_TARGET`，返航通过 `BACK_1` 后进入 `ACQUIRE`。每次都重新建采样窗口和位置参考。本机从持有的 `POSE_CTRL` 申请 `hover`，确认 `PAUSED` 和 `ready=false`，再 `resume` 至 `HOVER` 和 `ready=true`。从实测位置和航向开始发 `cmd_pose_ref`，确认 `POSE_REF` 后开启识别。粗调、精定位、等候对机和缓降共用这一次交接。
-2. **见码等高粗调**。`COARSE` 从最新一帧估计板心方向。按图像时间插值机体位姿，结合内参、畸变和安装外参，把板心射线投到预期板面 `pad_z_m`。校正的是机体至板心的水平偏差，相机前置时机体在板心正上方的图像偏差可以不为零。单个已知侧码可以按版式估计板心。若推算的中心略超画面边缘，只使用边缘方向粗调。每张新图只推进一步，模板上限 0.15 m/s，参考点最多领先 5 cm，保持高度和航向。无有效新图则保持上次参考。即使估计板心偏远，参考点也受本机降落区约束。
+2. **见码等高粗调**。`COARSE` 从最新一帧估计板心方向。按图像时间插值机体位姿，结合内参、畸变和安装外参，把板心射线投到当前降落点的预期板面。校正的是机体至板心的水平偏差，相机前置时机体在板心正上方的图像偏差可以不为零。单个已知侧码可以按版式估计板心。若推算的中心略超画面边缘，只使用边缘方向粗调。每张新图只推进一步，模板上限 0.15 m/s，参考点最多领先 5 cm，保持高度和航向。无有效新图则保持上次参考。即使估计板心偏远，参考点也受本机降落区约束。
 3. **就近精定位**。实测机体距估计板心不超过 `coarse_tolerance_m`（默认 10 cm）且有有效米制观测时，进入 `FINE_SAMPLE`，冻结当前位置参考，丢弃切换前拍到的帧。用粗调后的保持位置判断稳定，允许离开原航点。默认速度不超过 0.085 m/s、倾角不超过 10°、距保持位置不超过 9 cm。略过不稳帧。单帧大偏差不会清空已有样本。相邻两次有效米制观测的板心估计一致，且偏差都超过粗调阈值的 1.5 倍时，清空样本并重新粗调。开启识别后最多粗调 12 秒，首次进入精定位后另计 12 秒，重入粗调不续期。
 4. **锁点并等候对机**。只用中心码 2、外码 524 或多个已知码的实测角点，按图像时间和前后各 55 ms 内的飞控位姿拟合水平板。保留重投影、板面高度和校位半径检查。半径以投放点 `target` 的 XY 或本机起点为中心。默认 3 秒内至少 8 个内点、跨度至少 0.65 秒，允许漏帧，间隔超过 0.35 秒重新累计。要求三维离散度不超过 4.5 cm、角度偏差不超过 5°、内点占比至少 70% 且末帧为内点。`PAD_LOCKED` 发布一次带末帧时间戳的 `precision/pad_map`，随即关闭识别，继续发送粗调后的保持位置。两机都锁定且稳定后，投放点进入 `LAND_TARGET`，起点进入 `VISUAL_LAND`。任一机未能锁定都不会按名义航点盲降。
 5. **最后校位**。投放时以锁定板心减去按降落航向旋转的投放口偏移，得到机体目标 XY。回到起点时直接用新锁定的板心。`ALIGN` 时保持高度，XY 参考点最多推进 0.20 m/s，机头默认转向图案上方加 `yaw_offset_deg`，最大 15°/s。水平误差不超过 8 cm、航向误差不超过 5°、三维速度不超过 0.12 m/s，且参考已到位，至少保持 0.35 秒并收到 5 条不同时间戳的位姿才下降。
@@ -164,7 +164,7 @@ bash start_sim.sh --mission docs/results/variant.yaml --gui --view both
 
 **失效处理**。从粗调至移交，检查每对相邻位姿。位置跳变超过 10 cm 或偏航跳变超过 12° 会中止。跟踪时短时导航变旧或倾角超限先进入 `HOLD`，位置或速度超过 0.35 秒未更新、定位异常、越界、协同失联或锁点后 45 秒超时均中止。锁点后的跟踪时限包含等候另一架。连续位置参考的时限取 0.30 秒和 `pose_timeout` 的较小值。底座断流回悬停或控制权丢失后，本次任务不会恢复旧参考。空中中止不等于已经落地，实机须由飞手确认状态并接管。
 
-此流程适用于固定的水平码板。`pad_z_m` 表示场地预期板面高度，用于预检、粗调射线投影和精定位高度校验。锁点后不再根据图像调整落点，缓慢定位漂移、图像时延、印刷尺寸和外参误差都会影响结果。参见[角点解算](src/precision_vision/src/precision_vision/plane.py)、[图像与位姿配对](src/precision_mission/src/precision_mission/link.py)、[等高粗调](src/precision_mission/src/precision_mission/acquisition.py)、[锁点与校位](src/precision_mission/src/precision_mission/guidance.py)和[双机放行](src/dual_mission/src/dual_mission/flight.py)。
+此流程适用于固定的水平码板。实机在 `config/local/physical/precision.yaml` 的 `landing` 下分别设置起点 `pad_z_m` 和投放点 `target_pad_z_m`。两者均为各机从起飞开始沿用的 `map` 坐标系中的绝对板面 Z。投放点字段省略时沿用起点高度。详见[高差设置](docs/deployment.md#投放点与起点的静态码板)。锁点后不再根据图像调整落点，缓慢定位漂移、图像时延、印刷尺寸和外参误差都会影响结果。参见[角点解算](src/precision_vision/src/precision_vision/plane.py)、[图像与位姿配对](src/precision_mission/src/precision_mission/link.py)、[等高粗调](src/precision_mission/src/precision_mission/acquisition.py)、[锁点与校位](src/precision_mission/src/precision_mission/guidance.py)和[双机放行](src/dual_mission/src/dual_mission/flight.py)。
 
 ## 单机视觉测试
 

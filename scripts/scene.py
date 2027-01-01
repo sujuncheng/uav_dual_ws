@@ -220,8 +220,10 @@ def prepare(run, models, sources, precision, missing="", start_mode="config"):
         fields(sim[name], "pad_xy_m pad_yaw_deg", name)
         offset = vector(sim[name]["pad_xy_m"], "pad_xy_m", 2, 10)
         yaw = number(sim[name]["pad_yaw_deg"], "pad_yaw_deg", -360, 360)
-        if math.hypot(*offset) >= landing["max_radius_m"] or landing["pad_z_m"] != 0.:
-            raise ValueError("Board outside the home acquisition area or nonzero field height")
+        if math.hypot(*offset) >= landing["max_radius_m"]:
+            raise ValueError("Board outside the home acquisition area")
+        if landing["pad_z_m"] != 0. or landing["target_pad_z_m"] != 0.:
+            raise ValueError("Flat Gazebo world requires pad_z_m and target_pad_z_m to be zero")
         # The target is the nominal outlet/board centre, not the offset airframe waypoint.
         for key, xy, heading in (("home", offset, yaw), ("target", route.target, route.target[3])):
             if missing == (name if key == "home" else name+"_target"):

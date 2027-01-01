@@ -64,6 +64,17 @@ class TestGroundWatch(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, "pose"):
             self.watch.require()
 
+    def test_controller_replacement_and_cleanup_use_platform_relative_z(self):
+        for levels in ((-.25,), (0., -.25)):
+            self.clock = 100.
+            self.watch = rec.GroundWatch(levels)
+            for t in (100.1, 100.3, 100.5, 100.7):
+                self.sample(t, z=-.33)
+            self.watch.require()
+            self.sample(100.8, z=-.56)
+            with self.assertRaisesRegex(RuntimeError, "未确认"):
+                self.watch.require()
+
     def test_armed_airborne_and_wrong_sources_are_sticky_vetoes(self):
         for problem in (dict(armed=True), dict(landed=2), dict(speed=.4), dict(z=.5), dict(caller="/other")):
             with self.subTest(problem=problem):
@@ -85,6 +96,7 @@ class TestManagedRecovery(unittest.TestCase):
         self.run = Path(tmp.name)/"logs/deploy_uav1_example"
         self.run.mkdir(parents=True)
         self.site = SimpleNamespace(team={"uav1": {"ip": "192.0.2.11"}}, folder=Path("config/local/physical"),
+                                    target_ground_z=-.25,
                                     fingerprint=lambda name: "digest",
                                     connections={"uav1": {"fcu_url": "tty", "target_system_id": 1}})
         self.master = Mock()

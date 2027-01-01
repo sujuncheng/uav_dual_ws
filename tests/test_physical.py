@@ -170,6 +170,40 @@ class TestSite(unittest.TestCase):
         site = load_site(self.folder, "uav1")
         self.assertEqual(site.landing["handoff_height_m"], .4)
 
+    def test_pad_heights_follow_the_shared_profile_and_each_approach(self):
+        self.change("precision.yaml", "landing.pad_z_m", -.18)
+        flat = load_site(self.folder, "uav1")
+        self.assertEqual(flat.landing["target_pad_z_m"], -.18)
+        self.assertEqual(flat.target_ground_z, 0.)
+        self.change("precision.yaml", "landing.target_pad_z_m", -.43)
+        with patch("dual_mission.plan.check_view") as view:
+            site = load_site(self.folder, "uav1")
+        self.assertNotEqual(flat.digest, site.digest)
+        self.assertEqual(site.digest, load_site(self.folder, "uav2").digest)
+        self.assertAlmostEqual(site.target_ground_z, -.25)
+        route = site.routes["uav1"]
+        self.assertEqual([c.args[1]["pad_z_m"] for c in view.call_args_list], [-.18, -.43, -.43])
+        np.testing.assert_allclose([c.args[2] for c in view.call_args_list],
+                                   [route.outbound[0][2]+.18, route.target[2]+.43, route.target[2]+.43])
+        self.assertEqual(site.landing["pad_z_m"], -.18)
+        self.assertEqual(site.routes["uav1"].target, flat.routes["uav1"].target)
+
+    def test_target_height_requires_numbers_clearance_and_fenced_rest_position(self):
+        self.change("precision.yaml", "landing.pad_z_m", -.18)
+        for bad in (True, None, "0", float("nan"), float("inf")):
+            self.change("precision.yaml", "landing.target_pad_z_m", bad)
+            with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "target_pad_z_m"):
+                load_site(self.folder, "uav1")
+        self.change("precision.yaml", "landing.target_pad_z_m", -.69)
+        with self.assertRaisesRegex(ValueError, "Target rest.*outside controller fence"):
+            load_site(self.folder, "uav1")
+        self.change("precision.yaml", "landing.target_pad_z_m", 1.0)
+        with self.assertRaisesRegex(ValueError, "Target waypoint too low"):
+            load_site(self.folder, "uav1")
+        self.change("precision.yaml", "landing.pad_z_m", -.32)
+        with self.assertRaisesRegex(ValueError, "Home pad_z_m"):
+            load_site(self.folder, "uav1")
+
     def test_legacy_velocity_fields_do_not_change_the_stream_or_force_yaw(self):
         file = self.folder/"precision.yaml"
         cfg = read(file)

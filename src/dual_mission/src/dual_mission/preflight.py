@@ -97,7 +97,7 @@ def _idle_failure(sample, wall):
     return f"value={msg.data}"
 
 
-def idle_channels(controller_only):
+def idle_channels(controller_only, *, ground_zs=(0.,)):
     channels = {
         "/mavros/state": (State, 2.5, lambda m: m.connected and not m.armed),
         "/mavros/extended_state": (ExtendedState, 1.3,
@@ -114,10 +114,11 @@ def idle_channels(controller_only):
         "/precision/camera_ready": (Bool, .5, lambda m: m.data),
     }
     if controller_only:
-        # Before starting a fresh controller either at the origin or at the delivery location.
+        # A handover has one known platform. Shutdown may follow a stop on either one.
         channels = {topic: spec for topic, spec in channels.items() if topic.startswith("/mavros/")}
         channels["/mavros/local_position/pose"] = (
-            PoseStamped, .35, lambda m: m.header.frame_id == "map" and abs(m.pose.position.z) <= .30)
+            PoseStamped, .35, lambda m: m.header.frame_id == "map"
+            and any(abs(m.pose.position.z-z) <= .30 for z in ground_zs))
     else:
         # Check the stream needed for automatic return. PX4's mode-specific
         # PREARM_CHECK is evaluated only after the new OFFBOARD confirmation.
@@ -125,8 +126,8 @@ def idle_channels(controller_only):
     return channels
 
 
-def check_idle(timeout=10., controller_only=False):
-    channels = idle_channels(controller_only)
+def check_idle(timeout=10., controller_only=False, *, ground_zs=(0.,)):
+    channels = idle_channels(controller_only, ground_zs=ground_zs)
     seen = {}
 
     def observe(msg, topic):

@@ -146,8 +146,8 @@ def inspect_stack(master, site, name):
 class GroundWatch:
     """Keep MAVROS evidence live until immediately before stopping its launcher."""
 
-    def __init__(self):
-        self.channels = idle_channels(True)
+    def __init__(self, ground_zs=(0.,)):
+        self.channels = idle_channels(True, ground_zs=ground_zs)
         self.start = rospy.get_time()
         self.samples = {}
         self.fault = None
@@ -198,8 +198,8 @@ class GroundWatch:
 
 
 @contextmanager
-def grounded():
-    watch = GroundWatch()
+def grounded(ground_zs):
+    watch = GroundWatch(ground_zs)
     subscriptions = []
     try:
         for topic, (kind, _, _) in watch.channels.items():
@@ -242,7 +242,7 @@ def wait_unregister(master, key, name):
 def stop_stack(master, site, name, run, processes):
     """Do not adopt children or stop an external Master on any failure path."""
     remaining = dict(processes)
-    with grounded() as guard:
+    with grounded((0., site.target_ground_z)) as guard:
         for key in LAUNCHERS:
             if key not in remaining:
                 continue

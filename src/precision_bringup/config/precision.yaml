@@ -3,7 +3,8 @@ drop:
   enabled: true               # 双机任务需要本地舵机桥和命令回执
 
 landing:
-  pad_z_m: 0.0                # 预期板面 map Z，用于排除明显错误的解算
+  pad_z_m: 0.0                # 起点板面 map Z（米）。未单独设置 target 时，两处共用此值
+  # target_pad_z_m: -0.43     # 投放板面绝对 map Z。例：起点 -0.18 m，投放平台低 0.25 m
   handoff_height_m: 0.40      # 相对锁定板面高度，接近此值并稳定后移交飞控
   max_radius_m: 0.70          # 以 target 预期板心或起点为圆心的校位半径
   max_plane_error_m: 0.22     # 视觉反算板面与配置高度的最大差

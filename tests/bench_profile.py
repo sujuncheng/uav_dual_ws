@@ -10,6 +10,12 @@ from dual_mission.plan import NAMES
 from dual_mission.site import create_site
 
 
+# Independent fixture coordinates in the takeoff map, including the landing gear.
+HOME_PAD_Z = -.18
+TARGET_PAD_Z = -.43
+TARGET_REST_Z = -.25
+
+
 def save(file, data):
     file.write_text(yaml.safe_dump(data, sort_keys=False))
 
@@ -22,8 +28,8 @@ def bench_pads(name, route):
     """Independent ground truth. Both target offsets exceed the nominal rearm radius."""
     side = 1. if name == "uav1" else -1.
     x, y = route.target[:2]
-    return (dict(pad_xy_m=[x+.24*side, y+.08], pad_yaw_deg=-25.*side),
-            dict(pad_xy_m=[.14*side, -.06], pad_yaw_deg=12.))
+    return (dict(pad_xy_m=[x+.24*side, y+.08], pad_yaw_deg=-25.*side, pad_z_m=TARGET_PAD_Z),
+            dict(pad_xy_m=[.14*side, -.06], pad_yaw_deg=12., pad_z_m=HOME_PAD_Z))
 
 
 def make_profile(folder, base=None):
@@ -81,3 +87,6 @@ if __name__ == "__main__":
     config["uav1"]["target"][2] = 1.15
     config["uav2"]["target"][2] = 1.45
     save(target/"mission.yaml", config)
+    precision = read(target/"precision.yaml")
+    precision["landing"].update(pad_z_m=HOME_PAD_Z, target_pad_z_m=TARGET_PAD_Z)
+    save(target/"precision.yaml", precision)

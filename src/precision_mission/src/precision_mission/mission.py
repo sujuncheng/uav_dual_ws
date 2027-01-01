@@ -4,6 +4,7 @@ import time
 import rospy
 
 from .acquisition import PadAcquisition
+from .config import approach_settings
 from .guidance import LandingGuide
 from .link import StopMission, now, rpc
 
@@ -77,10 +78,13 @@ class PrecisionFlight:
         return hold
 
     def acquire(self, waypoint, *, phase="ACQUIRE", offset_flu=(0., 0.)):
-        io, cfg = self.link, self.landing
+        io = self.link
+        cfg = approach_settings(self.landing, target=phase == "ACQUIRE_TARGET")
         guide = LandingGuide(cfg, self.vehicle, waypoint, max_lead=io.max_lead, offset_flu=offset_flu)
         io.begin_approach(cfg)
         io.phase(phase)
+        rospy.loginfo("Pad %s expected map Z=%.3f m, tolerance=%.3f m",
+                      phase, cfg["pad_z_m"], cfg["max_plane_error_m"])
         self.approach_deadline = time.monotonic() + cfg["coarse_timeout_s"]
         hold = self.begin_hold(guide)
         io.phase(hold.phase)

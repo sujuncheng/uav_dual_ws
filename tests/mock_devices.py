@@ -29,6 +29,7 @@ def publisher(topic, kind):
 
 
 def fcu(name):
+    from bench_profile import TARGET_REST_Z
     rospy.set_param("~fcu_url", "/dev/testFCU:921600")
     rospy.set_param("~target_system_id", 20+int(name[-1]))
     state = State(connected=True, armed=False, mode="POSCTL")
@@ -46,6 +47,7 @@ def fcu(name):
                  ("mavros/local_position/pose", pose), ("mavros/local_position/velocity_local", speed),
                  ("Odometry", source), ("mavros/odometry/out", bridge))]
     target, arm_time = None, None
+    rest_z = 0.
     free_yaw_observed = False
     health_pub = publisher("mavros/sys_status", SysStatus)
     battery, prearm = 1 << 25, 1 << 28
@@ -75,10 +77,11 @@ def fcu(name):
         target = msg
 
     def phase(msg):
-        nonlocal arm_time, free_yaw_observed
+        nonlocal arm_time, free_yaw_observed, rest_z
         print("phase", msg.data, flush=True)
         if msg.data in ("ACQUIRE_TARGET", "ACQUIRE"):
             free_yaw_observed = False
+            rest_z = TARGET_REST_Z if msg.data == "ACQUIRE_TARGET" else 0.
         if msg.data == "MANUAL_OUT":
             # Only the first launch has a mock pilot. The second requires real ROS service calls.
             arm_time = time.monotonic() + (.35 if name == "uav1" else 1.05)
@@ -132,8 +135,9 @@ def fcu(name):
             print("arm confirmed", time.time(), flush=True)
         speed.twist.linear.z = 0.
         if state.mode == "AUTO.LAND":
-            p.z = max(0., p.z-.0125)
-            if not p.z:
+            p.z = max(rest_z, p.z-.0125)
+            if p.z == rest_z:
+                print("touchdown z", p.z, flush=True)
                 state.armed, state.mode = False, "POSCTL"
         elif state.armed and target:
             if target.type_mask & PositionTarget.IGNORE_PX:
@@ -147,9 +151,9 @@ def fcu(name):
                     pose.pose.orientation.w = math.cos(target.yaw/2.)
         if rise_started is not None and time.monotonic()-rise_started < .32:
             # Reproduce the field handover: air and >0.15 m/s before both HOVER reports.
-            p.z = .03 + .22*(time.monotonic()-rise_started)
+            p.z = rest_z + .03 + .22*(time.monotonic()-rise_started)
             speed.twist.linear.z = .22
-        ground.landed_state = 1 if p.z < .01 and not ground_withdrawn else 2
+        ground.landed_state = 1 if p.z < rest_z+.01 and not ground_withdrawn else 2
         stamp = rospy.Time.now()
         if time.monotonic() >= health_time:
             health.header.stamp = stamp
@@ -174,7 +178,7 @@ def camera(name):
     info = rospy.Publisher(cam["info_topic"], CameraInfo, queue_size=1)
     ci = CameraInfo(**read_intrinsics(cam["calibration_file"]))
     ci.header.frame_id = cam["frame_id"]
-    cameras = [Projector(dict(vehicle, simulation=pad), {"landing": site.landing},
+    cameras = [Projector(dict(vehicle, simulation=pad), {"landing": pad},
                          "src/precision_vision/data/aruco.png")
                for pad in bench_pads(name, site.routes[name])]
     count, sampling = 0, False

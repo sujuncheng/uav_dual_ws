@@ -198,7 +198,7 @@ class TestAcquisition(unittest.TestCase):
         self.assertFalse(self.guide.locked)
         self.assertFalse(self.guide.samples)
 
-    def run_acquire(self, positions, observations, expected_error=None):
+    def run_acquire(self, positions, observations, expected_error=None, *, phase="ACQUIRE"):
         """Exercise the mission loop with a finite list of callback values."""
         io = Mock(max_lead=.6, state="POSE_CTRL", ref_owned=False, phase_name=None)
         io.phase.side_effect = lambda name: setattr(io, "phase_name", name)
@@ -240,15 +240,34 @@ class TestAcquisition(unittest.TestCase):
                 patch("precision_mission.mission.time.monotonic", side_effect=lambda: positions[index].stamp):
             if expected_error:
                 with self.assertRaisesRegex(StopMission, expected_error):
-                    flight.acquire([0., 0., 1.3, 0.])
+                    flight.acquire([0., 0., 1.3, 0.], phase=phase)
                 io.publish_pad.assert_not_called()
             else:
-                guide = flight.acquire([0., 0., 1.3, 0.])
+                guide = flight.acquire([0., 0., 1.3, 0.], phase=phase)
                 self.assertTrue(guide.locked)
                 io.publish_pad.assert_called_once()
             self.assertEqual([c.args[0] for c in service.call_args_list], ["hover", "resume"])
             self.assertEqual([c.args[0] for c in io.enable.publish.call_args_list], [True, False])
         return io
+
+    def test_lower_target_uses_its_plane_then_home_uses_original_plane(self):
+        self.cfg.update(pad_z_m=-.18, target_pad_z_m=-.43, max_plane_error_m=.25)
+        positions = [pose(10.+i/10.) for i in range(24)]
+        for phase, expected, measured in (("ACQUIRE_TARGET", -.43, -.55), ("ACQUIRE", -.18, -.13)):
+            def frames(i, p):
+                return [self.observation(p, (.02, .01, measured))]
+
+            io = self.run_acquire(positions, frames, phase=phase)
+            cfg = io.begin_approach.call_args.args[0]
+            self.assertEqual(cfg["pad_z_m"], expected)
+            self.assertEqual(self.cfg["pad_z_m"], -.18)
+            # The expected plane is used for coarse XY. Handoff uses measured depth only.
+            guide = LandingGuide(cfg, self.vehicle, [0., 0., 1.30, 0.])
+            p = positions[0]
+            obs = self.observation(p, (.21, -.02, expected))
+            np.testing.assert_allclose(horizontal_fix(guide, p, (obs.u, obs.v)), [.21, -.02], atol=1e-7)
+            np.testing.assert_allclose(io.publish_pad.call_args.args[1], [.02, .01, measured], atol=1e-7)
+            self.assertAlmostEqual(io.check_position.call_args.args[0][2], measured+.4)
 
     def test_single_transfer_separate_budgets_and_only_post_hold_frames(self):
         self.cfg["coarse_timeout_s"] = 1.7

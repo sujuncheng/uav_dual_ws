@@ -85,8 +85,9 @@ class LandingGuide:
         dz = abs(target[2] - cfg["pad_z_m"])
         if radius > cfg["max_radius_m"] or dz > cfg["max_plane_error_m"]:
             return self.reject("outside_pad_area XYZ=(%.3f,%.3f,%.3f) radius=%.3f/%.3f m "
-                               "dz=%.3f/%.3f m" % (*target, radius, cfg["max_radius_m"],
-                                                   dz, cfg["max_plane_error_m"]))
+                               "dz=%.3f/%.3f m expected_z=%.3f m" % (
+                                   *target, radius, cfg["max_radius_m"], dz,
+                                   cfg["max_plane_error_m"], cfg["pad_z_m"]))
         if pose.xyz[2] - target[2] <= cfg["handoff_height_m"] + .08:
             return self.reject("low_acquisition_height")
         # Permit missed frames, but do not splice two separate observation bursts.
