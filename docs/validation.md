@@ -2,6 +2,21 @@
 
 使用 WSL2 Ubuntu 20.04、ROS Noetic、MAVROS 1.20.1、PX4 `8e658a6e2d`、Gazebo Classic 11.15.1 和 OpenCV 4.13.0。PX4 SITL 使用仿真时钟，隔离实机接口测试使用主机时钟。以下数据来自指定配置，每次运行的误差和时序会有变化。
 
+## OFFBOARD 末段降落
+
+- `bash tests/run_sitl.sh normal` 记录每台机的 `cmd_touchdown` 和 MAVROS 末段设定点，逐段检查固定 XY、预计落稳 Z、竖向速度、零偏航角速度、Gazebo 真值的末段最大航向偏移（`max_touchdown_yaw_change_deg`）、解锁期间的飞行模式以及落地与锁桨反馈。
+- `bash tests/run_physical_mock.sh --auto` 和 `--no-vision` 使用真实底座控制器与独立的模拟 MAVROS。模拟起落架停在两个平台后，需有向下速度指令才报告着地。提前锁桨、重复锁桨或调用自动降落服务均判失败。
+- 在底座工作空间执行 `bash tests/run_ros_tests.sh touchdown_ok touchdown_reject touchdown_loss touchdown_takeover touchdown_native touchdown_early_lock`，单独复核地面误报、普通锁桨被拒、目标改变导致指令断流、飞手接管。以上测试无法复现具体旧飞控的估计器、机体振动及实际落地状态。
+
+2027-01-01 在同一 SITL 版本上分别运行两轮完整双机往返。下表列出每架飞机自 `LAND_TARGET` 或 `LAND_HOME` 开始至飞控报告锁桨期间，相对进入该阶段时刻的最大绝对航向变化。单位为度，按 1 号机、2 号机排列。前序 `ALIGN` 主动对准板面方向的转动不计入。
+
+| 视觉与投放 | 目标点 | 返航起点 |
+|---|---|---|
+| 均开启 | 0.071、0.084 | 0.145、0.148 |
+| 均关闭 | 0.075、0.084 | 0.033、0.037 |
+
+两轮共 8 次降落，解锁期间记录到的飞行模式均为 OFFBOARD，底座每次发出一次普通锁桨请求，均收到接受回执和 `armed=false`。开启视觉与投放时，从首次观测到 ON_GROUND 到请求锁桨为 0.216～0.252 秒。该时间不包含飞控判定落地的过程，也不代表真实机型的机械触地到停桨时间。
+
 ## 投放平台比起点低 25 cm
 
 按[两处板面高度配置](deployment.md#投放点与起点的静态码板)，隔离实机接口测试使用起点板面 −0.18 m 和投放板面 −0.43 m。相机、飞控和舵机均为模拟设备，使用实机任务程序、视觉节点和底座控制器。下表是一次 `bash tests/run_physical_mock.sh --auto` 的本机 `map` Z，单位为米。
@@ -21,7 +36,7 @@
 
 - `bash tests/run_offline.sh` 检查目标点与起点的校位范围、航向与投放口补偿、校正后的返航航段、两次移交和投放联锁。
 - `bash tests/run_physical_mock.sh --auto` 用原码板图像投影到两台虚拟相机。投放板相对各自预期位置偏移 `[0.24, 0.08]` 和 `[-0.24, 0.08]` 米，印刷朝向分别为 −25° 和 25°。逐机核对投放口位置、锁桨后的单次投放、回程首点及重新识别的起点板心。
-- `bash tests/run_sitl.sh normal` 使用四块 Gazebo 纹理码板。验收程序将两段飞行分开核对，分别检查新图像、锁点、等候对机、位置参考、缓降、移交与上锁。`result.json` 中各机的 `target_approach` 记录投放阶段的视觉数据，原有的同名指标保留起点结果。投放误差按打开时投放口到投放板中心的距离计算，起点误差按机体到起点板心的距离计算。
+- `bash tests/run_sitl.sh normal` 使用四块 Gazebo 纹理码板。验收程序将两段飞行分开核对，分别检查新图像、锁点、等候对机、位置参考、缓降、OFFBOARD 末段与上锁。`result.json` 中各机的 `target_approach` 记录投放阶段的视觉数据，原有的同名指标保留起点结果。投放误差按打开时投放口到投放板中心的距离计算，起点误差按机体到起点板心的距离计算。
 - `bash tests/run_sitl.sh no_target_pad no_pad ref_loss` 分别检查目标板缺失、起点板缺失和返航缓降断流。目标板缺失时，即使另一机已锁定，双方都应停在 `ACQUIRE_TARGET`，没有降落、投放或二次解锁。
 
 复测时还遇到过 PX4 SITL 在 `OFFBOARD_BACK` 报 `Battery unhealthy`。一轮 2 号机 ULog 的 `battery_status` 最后时间为 6.928 秒，`failsafe_flags.battery_unhealthy` 在 12.028 秒置位，当时尚未进入投放点识别。该轮未完成返航，不能算作通过。仿真电池发布停更的原因未确定，本次没有修改电池或解锁检查。

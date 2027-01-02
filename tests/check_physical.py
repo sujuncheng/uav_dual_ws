@@ -36,6 +36,7 @@ def inspect_graphs(masters, vision=True):
         check(pubs.get("/uav2/progress") == ["/uav2/pilot"], "Missing peer progress")
         check(bool(pubs.get("/uav1/progress")) == (name == "uav1"), "Unexpected uav1 export")
         check(pubs.get("/uav_ctrl/cmd_pose") == ["/"+name+"/pilot"], "Foreign flight publisher")
+        check(pubs.get("/uav_ctrl/cmd_touchdown") == ["/"+name+"/pilot"], "Foreign touchdown stream")
         check(pubs.get("/uav_ctrl/cmd_pose_ref") == ["/"+name+"/pilot"], "Foreign position stream")
         check(not pubs.get("/uav_ctrl/cmd_vel"), "Unexpected velocity publisher")
         check(pubs.get("/uav_servo/command") == ["/"+name+"/pilot"], "Foreign servo publisher")
@@ -142,7 +143,7 @@ def main(other, run, mode):
         check("双向通信通过" in (run/(name+"_pair.log")).read_text(), "Pair diagnostic failed")
         check("servo (" not in (run/(name+"_uav_servo_serial.log")).read_text(), "Servo output in check")
         check(not set(dict(masters[name].getSystemState()[0])).intersection(
-            {"/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_pose_ref", "/uav_ctrl/cmd_vel"}), "Flight output in check")
+            {"/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_pose_ref", "/uav_ctrl/cmd_touchdown", "/uav_ctrl/cmd_vel"}), "Flight output in check")
     mission.write_text(verified)
     print("[mock] unverified flight rejected, both non-actuating field diagnostics PASS")
     pilots = [launch(n, "pilot", *entry, "--pilot", n, folder, "bench") for n in NAMES]
@@ -314,7 +315,7 @@ def verify_result(site, path, run, controllers=None):
             fcu_log, = [p for p in Path("logs").glob("deploy_"+name+"_*/lio.log")
                         if (p.parent/"pilot.log").exists()]
         log = fcu_log.read_text().splitlines()
-        land = [tuple(map(float, s.split()[2:])) for s in log if s.startswith("land request")]
+        land = [tuple(map(float, s.split()[2:])) for s in log if s.startswith("offboard descent ")]
         route = site.routes[name]
         if name == "uav1":
             for stage in (("OUT_2", "BACK_2") if returning else ("OUT_2",)):
@@ -323,6 +324,10 @@ def verify_result(site, path, run, controllers=None):
                 check(offsets and min(offsets) > .09, "Missing off-centre transit readiness at "+stage)
         expected_z = [TARGET_REST_Z, 0.] if returning else [TARGET_REST_Z]
         check(len(land) == len(expected_z), "Wrong landing count")
+        check(not any(s.startswith(("land request", "invalid lock request", "invalid touchdown output"))
+                      for s in log), "Unexpected AUTO.LAND, mixed setpoint or disarm")
+        check([float(s.split()[-1]) for s in log if s.startswith("lock request ")] == expected_z,
+              "Expected one normal disarm per platform, only after touchdown")
         check([float(s.split()[-1]) for s in log if s.startswith("touchdown z ")] == expected_z,
               "Touchdowns did not use the two platform elevations")
         check("invalid free-yaw output" not in log, "Controller did not hold XYZ")

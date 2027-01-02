@@ -39,7 +39,7 @@ class TestTouchdown(unittest.TestCase):
 
     def sample(self, state=10., ext=10., speed=.01, xy=(2., -.5), z=.01,
                armed=False, landed=ExtendedState.LANDED_STATE_ON_GROUND):
-        fcu = State(connected=True, armed=armed)
+        fcu = State(connected=True, armed=armed, mode="OFFBOARD")
         fcu.header.stamp = Time.from_sec(state)
         self.io.save("fcu", fcu)
         status = ExtendedState(landed_state=landed)
@@ -63,10 +63,33 @@ class TestTouchdown(unittest.TestCase):
     def test_both_transfers_require_pose_ref_before_landing(self):
         for target in (True, False):
             self.io.save("state", "POSE_REF")
+            self.pilot.land_time = self.t
+            self.pilot.touchdown_seen = False
+            self.pilot.touchdown_goal = (2., -.5, 0.)
+            self.io.send_touchdown = Mock()
+            self.sample(armed=True, landed=2)
             self.assertFalse(self.pilot.touchdown(target))
+            self.io.save("state", "TOUCHDOWN")
+            self.assertFalse(self.pilot.touchdown(target))
+            self.io.send_touchdown.assert_called_with(self.pilot.touchdown_goal)
+            self.io.save("state", "POSE_REF")
+            with self.assertRaisesRegex(StopMission, "Unconfirmed touchdown"):
+                self.pilot.touchdown(target)
             self.io.save("state", "POSE_CTRL")
             with self.assertRaisesRegex(StopMission, "Unconfirmed touchdown"):
                 self.pilot.touchdown(target)
+
+    def test_no_more_touchdown_packets_after_pilot_takeover_or_disarm(self):
+        self.io.save("state", "TOUCHDOWN")
+        self.io.send_touchdown = Mock()
+        self.sample(armed=True)
+        self.io.get("fcu").mode = "POSCTL"
+        with self.assertRaisesRegex(StopMission, "OFFBOARD authority"):
+            self.pilot.touchdown(True)
+        self.sample(armed=False)
+        self.assertFalse(self.pilot.touchdown(True))
+        self.io.send_touchdown.assert_not_called()
+        self.assertFalse(self.pilot.landed)
 
     def test_periodic_offset_does_not_move_the_disarm_boundary(self):
         self.sample(ext=9.95)
@@ -84,7 +107,8 @@ class TestTouchdown(unittest.TestCase):
             self.assertIsNone(self.pilot.locked_at)
         self.io.save("state", "LANDING")
         self.sample()
-        self.assertFalse(self.pilot.touchdown(True))
+        with self.assertRaisesRegex(StopMission, "Unconfirmed touchdown"):
+            self.pilot.touchdown(True)
         self.io.write_servo.assert_not_called()
 
     def test_initial_settling_waits_without_weakening_the_delivery_gate(self):
@@ -102,7 +126,7 @@ class TestTouchdown(unittest.TestCase):
     def test_lower_platform_offsets_only_target_rest_checks(self):
         # The measured plane can be biased. Never feed that error into the rest reference
         # or the altitude of the next outbound-to-home waypoint.
-        self.pilot.landing = dict(pad_z_m=-.18, target_pad_z_m=-.43)
+        self.pilot.landing = dict(pad_z_m=-.18, target_pad_z_m=-.43, handoff_height_m=.4)
         self.pilot.acquire = Mock(return_value=SimpleNamespace(
             target=np.array([2.08, -.5, -.55]), aim_xy=(2., -.5), yaw_goal=0.))
         self.io.check_position = Mock()

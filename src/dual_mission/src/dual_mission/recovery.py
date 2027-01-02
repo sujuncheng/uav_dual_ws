@@ -36,7 +36,7 @@ NODES = {
     "lio": ("/laserMapping", "/px4_realsense_bridge_node"),
     "livox": ("/livox_lidar_publisher2",),
 }
-COMMANDS = ("/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_pose_ref", "/uav_ctrl/goal_heartbeat",
+COMMANDS = ("/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_pose_ref", "/uav_ctrl/cmd_touchdown", "/uav_ctrl/goal_heartbeat",
             "/uav_ctrl/cmd_vel", "/uav_servo/command", "/precision/enable_vision", "/precision/phase")
 
 

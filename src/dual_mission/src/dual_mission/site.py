@@ -159,5 +159,5 @@ def load_site(path, local_name=None):
                      vision_enabled=vision)
     shared = site_templates() if vision else ("team.yaml", "mission.yaml", "precision.yaml")
     return Site(folder, team, cfg, routes, controls, connections, hardware_ids, landing,
-                # Old binaries apply different transit limits even with identical legacy YAML.
-                _digest(folder, shared, protocol=b"dual-round-trip-v6\0"))
+                # Mixed AUTO.LAND and OFFBOARD touchdown pilots must not share a mission.
+                _digest(folder, shared, protocol=b"dual-round-trip-v7\0"))

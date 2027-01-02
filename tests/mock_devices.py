@@ -71,7 +71,17 @@ def fcu(name):
 
     def command(msg):
         nonlocal target, free_yaw_observed
-        if msg.type_mask & PositionTarget.IGNORE_YAW:
+        if msg.type_mask & PositionTarget.IGNORE_PZ:
+            if not (msg.type_mask & PositionTarget.IGNORE_YAW and
+                    not (msg.type_mask & (PositionTarget.IGNORE_PX | PositionTarget.IGNORE_PY |
+                                          PositionTarget.IGNORE_VZ | PositionTarget.IGNORE_YAW_RATE))
+                    and not msg.velocity.x and not msg.velocity.y and not msg.yaw_rate
+                    and -.40 <= msg.velocity.z < 0.):
+                print("invalid touchdown output", flush=True)
+            if target is None or not (target.type_mask & PositionTarget.IGNORE_PZ):
+                q = pose.pose.orientation
+                print("offboard descent", p.x, p.y, p.z, math.degrees(2*math.atan2(q.z, q.w)), flush=True)
+        elif msg.type_mask & PositionTarget.IGNORE_YAW:
             if (msg.type_mask & (PositionTarget.IGNORE_PX | PositionTarget.IGNORE_PY | PositionTarget.IGNORE_PZ)
                     or msg.velocity.x or msg.velocity.y or msg.velocity.z or msg.yaw_rate):
                 print("invalid free-yaw output", flush=True)
@@ -104,6 +114,15 @@ def fcu(name):
 
     def arm(request):
         nonlocal awaiting_armed
+        if not request.value:
+            print("lock request", p.z, flush=True)
+            if (not state.armed or state.mode != "OFFBOARD" or ground.landed_state != 1
+                    or p.z != rest_z or speed.twist.linear.z != 0.):
+                print("invalid lock request", flush=True)
+                return CommandBoolResponse(success=False, result=2)
+            state.armed, state.mode = False, "POSCTL"
+            print("touchdown z", p.z, flush=True)
+            return CommandBoolResponse(success=True, result=0)
         print("arm request", request.value, time.time(), flush=True)
         if reject_arm:
             time.sleep(.18)  # The other FCU has already confirmed by the time this one rejects.
@@ -149,6 +168,11 @@ def fcu(name):
                 p.x += target.velocity.x/40
                 p.y += target.velocity.y/40
                 p.z += target.velocity.z/40
+            elif target.type_mask & PositionTarget.IGNORE_PZ:
+                p.x, p.y = target.position.x, target.position.y
+                old_z = p.z
+                p.z = max(rest_z, old_z+target.velocity.z/40)
+                speed.twist.linear.z = (p.z-old_z)*40
             else:
                 p.x, p.y, p.z = target.position.x, target.position.y, target.position.z
                 if drifting:
@@ -164,7 +188,11 @@ def fcu(name):
             # Reproduce the field handover: air and >0.15 m/s before both HOVER reports.
             p.z = rest_z + .03 + .22*(time.monotonic()-rise_started)
             speed.twist.linear.z = .22
-        ground.landed_state = 1 if p.z < rest_z+.01 and not ground_withdrawn else 2
+        on_floor = p.z < rest_z+.01
+        if state.armed and target and target.type_mask & PositionTarget.IGNORE_PZ:
+            # Model PX4 versions requiring commanded descent even after the gear has stopped.
+            on_floor = p.z == rest_z and target.velocity.z < -.275
+        ground.landed_state = 1 if on_floor and not ground_withdrawn else 2
         stamp = rospy.Time.now()
         if time.monotonic() >= health_time:
             health.header.stamp = stamp

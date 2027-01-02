@@ -74,6 +74,7 @@ def main():
         if args.mode == "network":
             return 0
     from dual_mission.site import create_site, load_site
+    from precision_mission.guard import touchdown_speeds
     if args.mode == "init":
         create_site(args.folder)
         print("已生成未验收的实机配置，请补齐两机参数、底座档案和相机标定。", args.folder)
@@ -110,6 +111,8 @@ def main():
             print("[base] %s 到点配置 " % aircraft + " ".join(
                 "%s=%s" % (key, control.get(key, "默认"))
                 for key in ("threshold_distance", "settle_speed", "yaw_threshold_deg", "hold_time")))
+            print("[base] %s OFFBOARD 末段缓降 %.2f m/s，近地竖向停稳后下降指令 %.2f m/s，"
+                  "确认落地后普通锁桨" % (aircraft, *touchdown_speeds(control)))
         print("[physical] 板面 map Z 起点 %.3f m，target %.3f m，投放点落稳时预计机体 map Z %.3f m" %
               (site.landing["pad_z_m"], site.landing["target_pad_z_m"], site.target_ground_z))
     if args.expected_profile and (name is None or args.expected_profile != site.fingerprint(name)):

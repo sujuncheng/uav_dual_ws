@@ -33,6 +33,7 @@ def verify(run, fault):
         mine = [e for e in observed if e["name"] == name]
         servos = [e for e in mine if e["event"] == "servo"]
         states = [e["value"] for e in mine if e["event"] == "controller"]
+        require("LANDING" not in states, name+" unexpected AUTO.LAND request")
         goals = [e for e in mine if e["event"] == "goal"]
         images = [e for e in mine if e["event"] == "image"]
         count = len(cfg[name]["waypoints"])+1
@@ -40,7 +41,7 @@ def verify(run, fault):
                 name+" continued after "+fault)
         require(any(e.get("value") == "ABORT" for e in mine), "missing local abort")
         if home_fault:
-            require(states.count("POSE_REF") == 2 and states.count("LANDING") == 1 and
+            require(states.count("POSE_REF") == 2 and states.count("TOUCHDOWN") == 1 and
                     len(servos) == 3 and any(e.get("value") == "TARGET_LOCKED" for e in mine),
                     name+" missing successful visual delivery before home fault")
         leg = [e for e in mine if not home_fault or e["t"] >= restart]
@@ -48,7 +49,7 @@ def verify(run, fault):
         if fault == "link_loss":
             require(not refs and "POSE_REF" not in states, name+" premature reference")
         elif fault in ("no_ack", "no_sync", "no_health"):
-            require(refs and states.count("POSE_REF") == 1 and states.count("LANDING") == 1 and
+            require(refs and states.count("POSE_REF") == 1 and states.count("TOUCHDOWN") == 1 and
                     any(e.get("value") == "TARGET_LOCKED" for e in mine), name+" missing visual delivery")
         if fault == "ref_loss":
             require(len(goals) == 2*count and refs and
@@ -90,7 +91,7 @@ def verify(run, fault):
                     not [e for e in mine if e["event"] == "vision"][-1]["value"],
                     name+" acquisition did not stop cleanly")
             require(len(goals) == (2 if home_fault else 1)*count and states[-1] == "PAUSED" and
-                    states.count("LANDING") == int(home_fault) and
+                    states.count("TOUCHDOWN") == int(home_fault) and
                     any(e["event"] == "image" for e in leg) == (name == "uav1") and
                     len(servos) == (3 if home_fault else 1) and
                     (home_fault or not any(s["opened"] for s in servos)), "unverified visual hold")

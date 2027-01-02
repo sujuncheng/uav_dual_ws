@@ -8,16 +8,26 @@ def check_reference_limits(controller):
     # Match uav_ctrl's lower bounds. Its stream watchdog also caps pose_timeout at .30 s.
     for key in ("pose_timeout", "max_carrot_dist"):
         number(controller.get(key), key, .10)
+    touchdown_speeds(controller)
+
+
+def touchdown_speeds(controller):
+    """Match the controller defaults and vertical velocity limit on existing vehicles."""
+    touchdown = number(controller.get("touchdown_speed_mps", .14), "touchdown_speed_mps", .05, .30)
+    contact = number(controller.get("touchdown_contact_mps", .30), "touchdown_contact_mps", touchdown, .40)
+    cap = max(.05, number(controller.get("max_vel_cmd_z", .40), "max_vel_cmd_z"))
+    return min(touchdown, cap), min(contact, cap)
 
 
 def check_reference_input(subscribers, namespace="/"):
-    topic = namespace + "uav_ctrl/cmd_pose_ref"
     node = namespace + "uav_ctrl_node"
-    listeners = subscribers.get(topic, [])
-    if node not in listeners or any(n != node and n.endswith("/uav_ctrl_node") for n in listeners):
-        raise ValueError("Expected local uav_ctrl with POSE_REF support on " + topic)
-    if namespace != "/" and subscribers.get("/uav_ctrl/cmd_pose_ref"):
-        raise ValueError("Unscoped position reference subscriber")
+    for key in ("cmd_pose_ref", "cmd_touchdown"):
+        topic = namespace + "uav_ctrl/" + key
+        listeners = subscribers.get(topic, [])
+        if node not in listeners or any(n != node and n.endswith("/uav_ctrl_node") for n in listeners):
+            raise ValueError("Expected local uav_ctrl on %s. 请更新并重新编译 uav_base_ws" % topic)
+        if namespace != "/" and subscribers.get("/uav_ctrl/"+key):
+            raise ValueError("Unscoped controller subscriber on " + key)
 
 
 def verify_graph(environment, uri, use_sim_time, controller, publishers, own_name, use_servo,
@@ -36,7 +46,7 @@ def verify_graph(environment, uri, use_sim_time, controller, publishers, own_nam
     check_reference_limits(controller)
     if publishers.get("/uav_ctrl/cmd_vel"):
         raise ValueError("Unexpected velocity publisher")
-    topics = ["/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_pose_ref", "/uav_ctrl/goal_heartbeat",
+    topics = ["/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_pose_ref", "/uav_ctrl/cmd_touchdown", "/uav_ctrl/goal_heartbeat",
               "/precision/enable_vision"]
     if use_servo:
         topics.append("/uav_servo/command")

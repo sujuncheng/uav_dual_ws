@@ -259,7 +259,7 @@ class Aircraft(GroundLink):
         check_reference_input(subs, ns)
         if pubs.get(ns+"uav_ctrl/cmd_vel") or pubs.get("/uav_ctrl/cmd_vel"):
             raise StopMission("Unexpected velocity publisher")
-        for topic in ("uav_ctrl/cmd_pose", "uav_ctrl/cmd_pose_ref", "uav_ctrl/goal_heartbeat",
+        for topic in ("uav_ctrl/cmd_pose", "uav_ctrl/cmd_pose_ref", "uav_ctrl/cmd_touchdown", "uav_ctrl/goal_heartbeat",
                       "precision/enable_vision", "uav_servo/command"):
             expected = [] if topic == "uav_servo/command" and not self.servo else [pilot]
             if pubs.get(ns+topic, []) != expected or pubs.get("/"+topic):

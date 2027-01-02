@@ -9,7 +9,7 @@ import cv2
 from cv_bridge import CvBridge
 from gazebo_msgs.msg import ModelStates
 from geometry_msgs.msg import PointStamped, PoseStamped, TwistStamped
-from mavros_msgs.msg import ExtendedState, State
+from mavros_msgs.msg import ExtendedState, PositionTarget, State
 import message_filters
 import rospy
 from sensor_msgs.msg import CameraInfo, Image
@@ -55,6 +55,8 @@ class Recorder:
                                      ("precision/enable_vision", Bool, "vision"), ("uav_ctrl/cmd_pose", PoseStamped, "goal"),
                                      ("uav_ctrl/reached_stamp", Time, "reached"), ("uav_ctrl/cmd_vel", TwistStamped, "velocity"),
                                      ("uav_ctrl/cmd_pose_ref", PoseStamped, "reference"),
+                                     ("uav_ctrl/cmd_touchdown", PoseStamped, "touchdown"),
+                                     ("mavros/setpoint_raw/local", PositionTarget, "setpoint"),
                                      ("precision/pad_map", PointStamped, "pad"),
                                      ("uav_servo/command", Int32MultiArray, "servo")):
                 if key == "servo" and not cfg["drop_enabled"]:
@@ -99,7 +101,13 @@ class Recorder:
                 self.log(n, key, id=msg.header.stamp.to_nsec(), xyz=xyz(msg.pose.position),
                          yaw=yaw(msg.pose.orientation), source=msg._connection_header["callerid"])
                 return
-            if key == "reference":
+            if key == "setpoint":
+                if msg.type_mask & PositionTarget.IGNORE_PZ:
+                    self.log(n, key, stamp=msg.header.stamp.to_nsec(), mask=msg.type_mask,
+                             frame=msg.coordinate_frame, xyz=xyz(msg.position), v=xyz(msg.velocity),
+                             yaw_rate=msg.yaw_rate, source=msg._connection_header["callerid"])
+                return
+            if key in ("reference", "touchdown"):
                 q = msg.pose.orientation
                 free = q.x == q.y == q.z == q.w == 0.
                 self.log(n, key, stamp=msg.header.stamp.to_nsec(), frame=msg.header.frame_id,

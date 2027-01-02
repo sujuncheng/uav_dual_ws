@@ -119,6 +119,8 @@ class Deployment:
                 return
             if time.monotonic() >= deadline or rospy.is_shutdown():
                 detail = "，缺少 " + ", ".join(missing) if missing else ""
+                if missing and "/uav_ctrl/cmd_touchdown" in missing:
+                    detail += "。请先更新并重新编译 uav_base_ws"
                 raise RuntimeError("等待超时或 ROS 退出，"+label+detail)
             time.sleep(.15)
 
@@ -150,7 +152,7 @@ class Deployment:
             ensure_unused(self.master, "/leader")
         pubs = dict(self.master.getSystemState()[0])
         for topic in ("/mavros/state", "/Odometry", "/mavros/odometry/out", "/uav_ctrl/state",
-                      "/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_pose_ref", "/uav_ctrl/cmd_vel", "/uav_ctrl/goal_heartbeat",
+                      "/uav_ctrl/cmd_pose", "/uav_ctrl/cmd_pose_ref", "/uav_ctrl/cmd_touchdown", "/uav_ctrl/cmd_vel", "/uav_ctrl/goal_heartbeat",
                       "/uav_servo/command", "/precision/enable_vision", "/precision/phase",
                       "/mavros/setpoint_raw/local", "/mavros/setpoint_position/local",
                       "/mavros/setpoint_velocity/cmd_vel", "/mavros/setpoint_velocity/cmd_vel_unstamped"):
@@ -190,7 +192,7 @@ class Deployment:
         self.wait_interfaces("底座控制器", 20,
                              ("/uav_ctrl/state", "/uav_ctrl/localization_status", "/uav_ctrl/ready",
                               "/mavros/setpoint_raw/local", "/uav_ctrl/accepted_stamp", "/uav_ctrl/cancelled_stamp"),
-                             ("/uav_ctrl/cmd_pose_ref", "/uav_ctrl/goal_heartbeat"),
+                             ("/uav_ctrl/cmd_pose_ref", "/uav_ctrl/cmd_touchdown", "/uav_ctrl/goal_heartbeat"),
                              ("/uav_ctrl/land", "/uav_ctrl/hover", "/uav_ctrl/resume"))
         current = check_platform(self.site, self.name, peripherals=returning,
                                  owner=self.owner if returning else None)

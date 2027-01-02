@@ -123,6 +123,7 @@ class Link:
         self.pose_pub = rospy.Publisher("/uav_ctrl/cmd_pose", PoseStamped, queue_size=1)
         self.heartbeat = rospy.Publisher("/uav_ctrl/goal_heartbeat", Time, queue_size=1)
         self.references = rospy.Publisher("/uav_ctrl/cmd_pose_ref", PoseStamped, queue_size=1)
+        self.touchdowns = rospy.Publisher("/uav_ctrl/cmd_touchdown", PoseStamped, queue_size=1)
         self.enable = rospy.Publisher("/precision/enable_vision", Bool, queue_size=1, latch=True)
         self.phase_pub = rospy.Publisher("/precision/phase", String, queue_size=5, latch=True)
         self.pad_pub = rospy.Publisher("/precision/pad_map", PointStamped, queue_size=1, latch=True)
@@ -224,7 +225,7 @@ class Link:
         return p, v[1]
 
     def connected(self, *, require_camera=True):
-        pubs = [self.pose_pub, self.references, self.heartbeat]
+        pubs = [self.pose_pub, self.references, self.touchdowns, self.heartbeat]
         if self.vision_enabled:
             pubs.append(self.enable)
         else:
@@ -296,7 +297,7 @@ class Link:
             self.approach_limits = limits
 
     def end_approach(self):
-        # Called only after uav_ctrl has accepted LAND. Stop monitoring its normal transition.
+        # The mission now monitors the POSE_REF -> TOUCHDOWN -> LANDED transition.
         with self._pose_lock:
             self.approach_limits = self.last_reference = self.approach_error = None
             self.ref_owned = False
@@ -352,6 +353,23 @@ class Link:
             self.previous = msg.header.stamp = stamp
             self.last_reference = (stamp.to_sec(), time.monotonic())
             self._publish_reference(msg)
+
+    def send_touchdown(self, goal):
+        """Lease the terminal descent at a fixed map XY and surveyed resting airframe Z."""
+        self.check_position(goal)
+        if not self.touchdowns.get_num_connections():
+            raise StopMission("OFFBOARD touchdown channel unavailable")
+        stamp = rospy.Time.now()
+        if stamp < self.previous:
+            raise StopMission("Touchdown clock went backwards")
+        if stamp == self.previous:
+            return
+        msg = PoseStamped()
+        self.previous = msg.header.stamp = stamp
+        msg.header.frame_id = "map"
+        msg.pose.position.x, msg.pose.position.y, msg.pose.position.z = goal
+        # Zero quaternion keeps the existing zero yaw-rate convention.
+        self.touchdowns.publish(msg)
 
     def _ack(self, msg):
         if msg.data == self.awaiting_id:

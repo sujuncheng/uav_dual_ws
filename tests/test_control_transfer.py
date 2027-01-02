@@ -186,51 +186,32 @@ class TestBoundedService(unittest.TestCase):
         self.addCleanup(proxy.stop)
         self.send.return_value = SimpleNamespace(success=True)
 
-    def test_delayed_lookup_cannot_starve_pose_ref_or_send_repeated_land(self):
-        io, guide = Mock(), Mock()
-        io.route.vehicle, io.cfg, io.ref_owned = {}, {}, True
-        pilot = PhysicalPilot(io, {})
-        pilot.approach_deadline = time.monotonic()+4.
-        pilot.locked_at = 2.
-        io.last_reference = (8., time.monotonic()-.5)
-        io.check.return_value = (object(), .01)
-        io.navigation_fresh.return_value = True
-        command = SimpleNamespace(phase="HANDOFF", reference=(0., 0., .4, None),
-                                  error_m=.01, height_m=.40, yaw_error_deg=.0)
-        guide.command.return_value = command
-        guide.handoff_valid.return_value = True
-        lookup_ready = threading.Event()
-        reply_ready = threading.Event()
-
-        def refresh(ref, pose):
-            self.send.assert_not_called()
+    def test_touchdown_continues_offboard_without_land_service(self):
+        for target in (True, False):
+            io, guide = Mock(), Mock()
+            io.route.vehicle, io.cfg, io.ref_owned = {}, {}, True
+            io.delivery_fix.ground_z_m = -.25
+            pilot = PhysicalPilot(io, {})
+            pilot.approach_deadline = time.monotonic()+4.
+            pilot.locked_at = 2.
+            guide.aim_xy = (1., 2.)
+            io.check.return_value = (SimpleNamespace(xyz=(1., 2., .22)), .01)
+            io.navigation_fresh.return_value = True
+            guide.handoff_valid.return_value = True
+            io.last_reference = (8., time.monotonic()-.5)
+            with self.assertRaisesRegex(StopMission, "Lost settled"):
+                pilot.land_request(guide, target=target)
+            io.send_touchdown.assert_not_called()
             io.last_reference = (9., time.monotonic())
-            if io.send_reference.call_count >= 6:
-                lookup_ready.set()
-
-        def guard():
-            if self.send.call_count:
-                reply_ready.set()
-
-        def wait(*args, **kwargs):
-            self.assertTrue(lookup_ready.wait(1.))
-
-        def respond():
-            self.assertTrue(reply_ready.wait(1.))
-            return self.send.return_value
-
-        io.sync.guard.side_effect = guard
-        self.lookup.side_effect = wait
-        self.send.side_effect = respond
-        io.send_reference.side_effect = refresh
-        with patch("dual_mission.flight.now", return_value=9.), \
-                patch("precision_mission.mission.rospy.loginfo_throttle"):
-            pilot.land_request(guide)
-        self.send.assert_called_once_with()
-        io.end_approach.assert_called_once_with()
-        self.assertTrue(pilot.requested_land)
-        self.assertEqual(pilot.land_time, 9.)
-        self.assertIsNone(pilot.locked_at)
+            with patch("dual_mission.flight.now", return_value=9.):
+                pilot.land_request(guide, target=target)
+            self.lookup.assert_not_called()
+            self.send.assert_not_called()
+            io.send_touchdown.assert_called_once_with((1., 2., -.25 if target else 0.))
+            io.end_approach.assert_called_once_with()
+            self.assertTrue(pilot.requested_land)
+            self.assertEqual(pilot.land_time, 9.)
+            self.assertIsNone(pilot.locked_at)
 
     def test_no_dispatch_if_lookup_times_out_or_final_authority_fails(self):
         release = threading.Event()

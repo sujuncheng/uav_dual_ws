@@ -7,7 +7,7 @@ from pathlib import Path
 import sys
 
 import cv2
-from dual_mission.plan import distance, load_run, NAMES, stages
+from dual_mission.plan import distance, load_run, NAMES, stages, target_ground_z
 from precision_mission.config import servo_angles
 from precision_vision.detector import Detector
 from precision_vision.model import Board, Camera, load_yaml
@@ -46,7 +46,7 @@ def verify_approach(run, name, route, landing, sim, mine, start, *, target, visi
     images, refs, pads = records("image"), records("reference"), records("pad")
     states = [e["value"] for e in records("controller")]
     require(not records("velocity") and "VEL_CTRL" not in states and states.count("POSE_REF") == 1 and
-            states[-6:] == ["POSE_CTRL", "PAUSED", "HOVER", "POSE_REF", "LANDING", "LANDED"],
+            states[-6:] == ["POSE_CTRL", "PAUSED", "HOVER", "POSE_REF", "TOUCHDOWN", "LANDED"],
             name+" missing handover or interrupted POSE_REF session")
     coarse, fine = phases("COARSE"), phases("FINE_SAMPLE")
     require(len(pads) == len(phases("PAD_LOCKED")) == 1 and refs and
@@ -117,6 +117,30 @@ def verify_approach(run, name, route, landing, sim, mine, start, *, target, visi
     require(all(distance(m["xyz"], aim) < 1e-6 and m["xyz"][2] >= floor-1e-6
                 for m in refs[release_yaw:]) and abs(refs[-1]["xyz"][2]-floor) < 1e-6,
             name+" moving pad or incorrect relative handoff height")
+    leases, setpoints = records("touchdown"), records("setpoint")
+    rest_z = target_ground_z(landing) if target else 0.
+    require(leases and setpoints and all(m["source"] == "/"+name+"/pilot" and
+            m["frame"] == "map" and m["yaw"] is None and
+            same_position(m["xyz"], (*aim, rest_z)) for m in leases), name+" bad touchdown reference")
+    stream = refs[-1:] + leases
+    require(all(0 < b["stamp"]-a["stamp"] < 300000000 for a, b in zip(stream, stream[1:])),
+            name+" interrupted touchdown reference")
+    # MAVLink ignores PZ, acceleration and heading. XY and zero yaw rate stay controlled.
+    require(all(m["source"] == "/"+name+"/uav_ctrl_node" and m["frame"] == 1 and
+                m["mask"] == (4 | 64 | 128 | 256 | 1024) and m["yaw_rate"] == 0. and
+                same_position(m["xyz"][:2], aim) and m["v"][:2] == [0., 0.] and
+                -.4 <= m["v"][2] < 0. for m in setpoints), name+" unsafe terminal setpoint")
+    require(all(not e["value"][1] or e["value"][2] == "OFFBOARD" for e in records("fcu")) and
+            records("ground")[-1]["value"] == 1 and not records("fcu")[-1]["value"][1],
+            name+" mode change while armed or unconfirmed disarm")
+    # Check the actual body heading as well as the command mask. Turning during
+    # initial alignment is intentional, so measure only the terminal interval.
+    entry = phases("LAND_TARGET" if target else "LAND_HOME")
+    require(len(entry) == 1 and entry[0]["truth"], name+" missing touchdown entry pose")
+    terminal = [e for e in leg if entry[0]["t"] <= e["t"] <= records("fcu")[-1]["t"] and e["truth"]]
+    yaw_delta = max(abs(math.degrees(math.remainder(e["truth"][3]-entry[0]["truth"][3], math.tau)))
+                    for e in terminal)
+    require(yaw_delta <= landing["yaw_tolerance_deg"], name+" excessive terminal rotation")
     for a, b in zip(refs, refs[1:]):
         require(distance(a["xyz"], b["xyz"]) <= .10*landing["max_xy_mps"]+1e-6 and
                 a["xyz"][2]-b["xyz"][2] <= .10*landing["descent_mps"]+1e-6,
@@ -133,7 +157,9 @@ def verify_approach(run, name, route, landing, sim, mine, start, *, target, visi
                 lock_xy_error_m=lock_error, vision_off_s=off[0]["t"] if vision else None,
                 references=len(refs), max_reference_gap_s=max(gaps),
                 approach_yaw_deg=heading, measured_yaw_at_descent_deg=actual_heading,
-                handoff_z_m=refs[-1]["xyz"][2])
+                handoff_z_m=refs[-1]["xyz"][2], rest_z_m=rest_z,
+                touchdown_setpoints=len(setpoints), max_down_mps=max(-m["v"][2] for m in setpoints),
+                max_touchdown_yaw_change_deg=yaw_delta)
 
 
 def verify(run):

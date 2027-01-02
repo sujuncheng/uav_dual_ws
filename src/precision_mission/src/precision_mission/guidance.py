@@ -188,7 +188,7 @@ class LandingGuide:
                 and np.linalg.norm(pose.xyz - self.reference[:3]) <= self.hold_tolerance)
 
     def handoff_valid(self, pose, speed):
-        """Recheck both measured state and the reference before the actual service request."""
+        """Recheck both measured state and the reference before starting terminal OFFBOARD descent."""
         self._check_area(pose)
         cfg = self.cfg
         return (self.descending and self.stage == "HANDOFF" and

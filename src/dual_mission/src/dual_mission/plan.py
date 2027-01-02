@@ -228,6 +228,8 @@ def check_approach(route, landing, fence, *, return_after_delivery=True, vision_
             raise ValueError(label + " waypoint too low for landing approach")
         rest_z = target_ground_z(landing) if target else 0.
         handoff_z = cfg["pad_z_m"] + cfg["handoff_height_m"]
+        if not .02 < handoff_z - rest_z <= .70:
+            raise ValueError(label + " handoff must be (0.02, 0.70] m above the resting airframe")
         for part, z in (("rest", rest_z), ("handoff", handoff_z)):
             if not fence["z_min"] <= z <= fence["z_max"]:
                 raise ValueError(f"{label} {part} map Z={z:.3f} m outside controller fence")

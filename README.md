@@ -60,7 +60,7 @@ bash init_local_config.sh --show
 | [precision_bringup](src/precision_bringup) | 下视相机与舵机接入、降落参数、Gazebo 世界和码板纹理 |
 | 外部 `uav_base_ws` | Livox、FAST-LIO、MAVROS、控制器及相机、串口驱动 |
 
-`src` 下四个包同仓库维护、一起编译。仿真使用 PX4 SITL 和 Gazebo，实机直接调用底座的定位、飞控通信和控制器 launch 文件与预检工具。底座需包含 `uav_bringup.profile`、`uav_servo.configuration`、`cmd_pose_ref` 和断流保护。`dual_mission/Progress` 新增 `delivery_xy_m` 字段，两台机载电脑都要先在底座执行 `bash build.sh full`，再在 dual 执行 `bash build.sh -j6`。直接订阅该消息的外部节点也需同步更新。
+`src` 下四个包同仓库维护、一起编译。仿真使用 PX4 SITL 和 Gazebo，实机直接调用底座的定位、飞控通信和控制器 launch 文件与预检工具。底座需包含 `uav_bringup.profile`、`uav_servo.configuration`、`cmd_pose_ref`、`cmd_touchdown` 和断流保护。`dual_mission/Progress` 新增 `delivery_xy_m` 字段，两台机载电脑都要先在底座执行 `bash build.sh full`，再在 dual 执行 `bash build.sh -j6`。直接订阅该消息的外部节点也需同步更新。
 
 ## 从 WSL2 启动
 
@@ -158,12 +158,13 @@ bash start_sim.sh --mission docs/results/variant.yaml --gui --view both
 | `/<机名>/mavros/state`、`extended_state`、`local_position/pose` | 每架机独立的连接、解锁、落地状态和本地位姿 |
 | `/<机名>/uav_ctrl/cmd_pose`、`goal_heartbeat` | 本机 pilot 发送离散航点，并在等候对机时维持目标心跳 |
 | `/<机名>/uav_ctrl/cmd_pose_ref` | 从等高粗调开始，本机 pilot 持续发送 `map` 位置参考，通常约 25 Hz。与离散航点、速度指令互斥 |
+| `/<机名>/uav_ctrl/cmd_touchdown` | 本机 pilot 续发固定的落点 XY 与预计机体落稳 Z，底座保持 OFFBOARD 下降，复核地面状态后请求普通锁桨 |
 | `/<机名>/uav_servo/command`、`ack` | 投放命令及同一 ID 的模拟回执。超时不重发、不再次解锁 |
 | `/<机名>/camera/rgb/image_raw`、`camera_info` | Gazebo 提供的 RGB 图和内参，默认 848×480、10 Hz |
 | `/<机名>/precision/phase`、`debug_image`、`target`、`pad_map` | 当前阶段、识别叠加图、粗调和精定位期间的图像偏差与有效角点、本机每次降落锁定的局部板心，先投放点后起点 |
 
 - 到点需匹配本次受理与到达时间戳、底座持续确认稳定，并满足本航点的 `waypoint_arrival` 条件。先到的飞机保持目标心跳。实机中途点默认允许 15 cm 和 0.12 m/s，已到位等待对机时允许 20 cm 和 0.15 m/s。超出等待范围或底座撤回确认后，须重新满足首次到位条件。两段首末点默认仍为 9 cm 和 0.10 m/s。两机都达标后才累计共同停留时间。
-- 目标点通过各自的 `uav_ctrl/land` 交给飞控。等待控制器 `LANDED`、飞控 `armed=false`、地面状态、锁桨之后的新定位样本、低速和投放口对位同时成立。全程没有强制上锁操作。
+- 目标点和起点均保持 OFFBOARD 下降。等待控制器 `LANDED`、飞控 `armed=false`、地面状态、锁桨之后的新定位样本、低速和投放口对位同时成立。全程没有强制上锁操作。
 - 底座控制器的 `LANDED` 是终态。确认闭合后只重建两台本机控制器，保持 PX4、MAVROS 和定位运行，保留原始坐标系。两个 pilot 确认 OFFBOARD 就绪后，协调节点提出一个共同的 ROS 解锁时刻。两机都回报这个时刻且落地状态仍有效，协调节点才发出解锁许可。收到两机实际解锁和控制器就绪反馈后才发出返航首点。
 - 运行时使用专用回环网络、进程空间和临时目录。普通终端直接连 11321 无法进入本轮 ROS 图，请使用同轮 `--view` 参数。任务异常会写明中止阶段，退出时只清理本轮仿真。
 
@@ -176,9 +177,10 @@ bash start_sim.sh --mission docs/results/variant.yaml --gui --view both
 3. **就近精定位**。实测机体距估计板心不超过 `coarse_tolerance_m`（默认 10 cm）且有有效米制观测时，进入 `FINE_SAMPLE`，冻结当前位置参考，丢弃切换前拍到的帧。用粗调后的保持位置判断稳定，允许离开原航点。默认速度不超过 0.085 m/s、倾角不超过 10°、距保持位置不超过 9 cm。略过不稳帧。单帧大偏差不会清空已有样本。相邻两次有效米制观测的板心估计一致，且偏差都超过粗调阈值的 1.5 倍时，清空样本并重新粗调。开启识别后最多粗调 12 秒，首次进入精定位后另计 12 秒，重入粗调不续期。
 4. **锁点并等候对机**。只用中心码 2、外码 524 或多个已知码的实测角点，按图像时间和前后各 55 ms 内的飞控位姿拟合水平板。保留重投影、板面高度和校位半径检查。半径以投放点 `target` 的 XY 或本机起点为中心。默认 3 秒内至少 8 个内点、跨度至少 0.65 秒，允许漏帧，间隔超过 0.35 秒重新累计。要求三维离散度不超过 4.5 cm、角度偏差不超过 5°、内点占比至少 70% 且末帧为内点。`PAD_LOCKED` 发布一次带末帧时间戳的 `precision/pad_map`，随即关闭识别，继续发送粗调后的保持位置。两机都锁定且稳定后，投放点进入 `LAND_TARGET`，起点进入 `VISUAL_LAND`。任一机未能锁定都不会按名义航点盲降。
 5. **最后校位**。投放时以锁定板心减去按降落航向旋转的投放口偏移，得到机体目标 XY。回到起点时直接用新锁定的板心。`ALIGN` 时保持高度，XY 参考点最多推进 0.20 m/s，机头默认转向图案上方加 `yaw_offset_deg`，最大 15°/s。水平误差不超过 8 cm、航向误差不超过 5°、三维速度不超过 0.12 m/s，且参考已到位，至少保持 0.35 秒并收到 5 条不同时间戳的位姿才下降。
-6. **缓降与移交**。`DESCEND` 首次降低 Z 后释放航向，继续控制该次锁定的机体 XY。Z 参考以最多 0.14 m/s 下降，最多领先实测高度 15 cm。水平误差超过 11 cm 时保持实测高度并重新校正，回到 8 cm 内且低速稳定才续降。`SETTLE` 时参考高度为**锁定板面 Z 加 0.40 m**。实测相对高度进入范围、水平误差不超过 7 cm 且低速稳定后，`HANDOFF` 再次复核并请求 `uav_ctrl/land`。各机独立移交，两机都确认落地和上锁后，投放点还需通过投放口位置检查才可投放，起点则结束任务。
+6. **对准后缓降**。`DESCEND` 首次降低 Z 后释放航向，继续控制该次锁定的机体 XY。Z 参考以最多 0.14 m/s 下降，最多领先实测高度 15 cm。水平误差超过 11 cm 时保持实测高度并重新校正，回到 8 cm 内且低速稳定才续降。`SETTLE` 时参考高度为**锁定板面 Z 加 0.40 m**。实测相对高度进入范围、水平误差不超过 7 cm 且低速稳定后，`HANDOFF` 再次复核并从位置参考切换到同一底座的 `cmd_touchdown`，飞控保持 OFFBOARD。
+7. **触地与锁桨**。控制器进入 `TOUCHDOWN` 后继续保持同一机体 XY、零偏航角速度，默认以 0.14 m/s 缓降。接近预期落稳高度且竖向停稳后，将下降指令逐步调到 0.30 m/s，供飞控判断触地。只有飞控持续报告落地且位置、姿态和速度通过复核时，才发一次普通锁桨请求。必须收到真正的 `armed=false` 和新的落地及定位样本。目标点还要通过落点检查，才允许投放或按配置结束。返航同样执行末段缓降和锁桨。详见[部署与参数](docs/deployment.md#offboard-末段降落)。
 
-**失效处理**。从粗调至移交，检查每对相邻位姿。位置跳变超过 10 cm 或偏航跳变超过 12° 会中止。跟踪时短时导航变旧或倾角超限先进入 `HOLD`，位置或速度超过 0.35 秒未更新、定位异常、越界、协同失联或锁点后 45 秒超时均中止。锁点后的跟踪时限包含等候另一架。连续位置参考的时限取 0.30 秒和 `pose_timeout` 的较小值。底座断流回悬停或控制权丢失后，本次任务不会恢复旧参考。空中中止不等于已经落地，实机须由飞手确认状态并接管。
+**失效处理**。从粗调至切入末段，检查每对相邻位姿。位置跳变超过 10 cm 或偏航跳变超过 12° 会中止。跟踪时短时导航变旧或倾角超限先进入 `HOLD`，位置或速度超过 0.35 秒未更新、定位异常、越界、协同失联或锁点后 45 秒超时均中止。锁点后的跟踪时限包含等候另一架。连续位置参考的时限取 0.30 秒和 `pose_timeout` 的较小值。底座断流回悬停或控制权丢失后，本次任务不会恢复旧参考。空中中止不等于已经落地，实机须由飞手确认状态并接管。
 
 此流程适用于固定的水平码板。实机在 `config/local/physical/precision.yaml` 的 `landing` 下分别设置起点 `pad_z_m` 和投放点 `target_pad_z_m`。两者均为各机从起飞开始沿用的 `map` 坐标系中的绝对板面 Z。投放点字段省略时沿用起点高度。详见[高差设置](docs/deployment.md#投放点与起点的静态码板)。锁点后不再根据图像调整落点，缓慢定位漂移、图像时延、印刷尺寸和外参误差都会影响结果。参见[角点解算](src/precision_vision/src/precision_vision/plane.py)、[图像与位姿配对](src/precision_mission/src/precision_mission/link.py)、[等高粗调](src/precision_mission/src/precision_mission/acquisition.py)、[锁点与校位](src/precision_mission/src/precision_mission/guidance.py)和[双机放行](src/dual_mission/src/dual_mission/flight.py)。
 

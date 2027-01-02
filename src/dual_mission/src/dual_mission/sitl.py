@@ -35,7 +35,7 @@ def remaps(name):
         "mavros": "state extended_state local_position/pose local_position/velocity_local "
                   "setpoint_raw/local cmd/land set_mode cmd/arming param/set",
         "uav_ctrl": "state ready arrived accepted_stamp reached_stamp rejected_stamp cancelled_stamp "
-                    "localization_status bridge_delay hover resume land cmd_pose cmd_pose_ref cmd_vel goal_heartbeat",
+                    "localization_status bridge_delay hover resume land cmd_pose cmd_pose_ref cmd_touchdown cmd_vel goal_heartbeat",
         "precision": "camera_ready phase enable_vision target pad_map debug_image",
         "uav_servo": "command ack",
     }

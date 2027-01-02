@@ -11,7 +11,7 @@ from rospy import Time
 
 from dual_mission.aircraft import GroundLink
 from dual_mission.sitl import remaps
-from precision_mission.guard import check_reference_input
+from precision_mission.guard import check_reference_input, touchdown_speeds
 from precision_mission.link import Link, StopMission
 from precision_mission.mission import PrecisionFlight
 
@@ -40,6 +40,35 @@ class TestReference(unittest.TestCase):
 
     def send(self, ref=(.05, -.03, 1., 90.)):
         self.io.send_reference(ref, self.nav)
+
+    def test_touchdown_speeds_legacy_profiles_and_bounds(self):
+        self.assertEqual(touchdown_speeds({}), (.14, .30))
+        self.assertEqual(touchdown_speeds(dict(max_vel_cmd_z=.25)), (.14, .25))
+        for bad in (dict(touchdown_speed_mps=0.), dict(touchdown_contact_mps=.1),
+                    dict(touchdown_contact_mps=.5), dict(touchdown_speed_mps=float("nan"))):
+            with self.assertRaises(ValueError):
+                touchdown_speeds(bad)
+
+    def test_touchdown_is_stamped_immutable_map_reference_with_free_yaw(self):
+        io = self.io
+        io.touchdowns = Mock()
+        io.touchdowns.get_num_connections.return_value = 1
+        goal = (.1, -.05, 0.)
+        io.send_touchdown(goal)
+        io.send_touchdown(goal)
+        io.touchdowns.publish.assert_called_once()
+        packet = io.touchdowns.publish.call_args.args[0]
+        self.assertEqual(packet.header.frame_id, "map")
+        self.assertEqual(packet.header.stamp.to_sec(), self.ros)
+        p = packet.pose.position
+        self.assertEqual((p.x, p.y, p.z), goal)
+        self.assertEqual(packet.pose.orientation, PoseStamped().pose.orientation)
+        self.ros -= .1
+        with self.assertRaisesRegex(StopMission, "clock"):
+            io.send_touchdown(goal)
+        io.touchdowns.get_num_connections.return_value = 0
+        with self.assertRaisesRegex(StopMission, "channel"):
+            io.send_touchdown(goal)
 
     def test_release_yaw_is_not_a_zero_degree_command(self):
         self.send()
@@ -170,12 +199,17 @@ class TestReference(unittest.TestCase):
 
     def test_controller_subscriber_required_even_with_recorder(self):
         local = "/uav_ctrl/cmd_pose_ref"
-        check_reference_input({local: ["/uav_ctrl_node"]})
+        terminal = "/uav_ctrl/cmd_touchdown"
+        with self.assertRaisesRegex(ValueError, "cmd_touchdown"):
+            check_reference_input({local: ["/uav_ctrl_node"]})
+        check_reference_input({k: ["/uav_ctrl_node"] for k in (local, terminal)})
         for name in ("uav1", "uav2"):
             ns = "/"+name+"/"
             topic = "/"+name+local
             self.assertIn(local+":="+topic, remaps(name))
-            check_reference_input({topic: ["/recorder", ns+"uav_ctrl_node"]}, ns)
+            self.assertIn(terminal+":=/"+name+terminal, remaps(name))
+            check_reference_input({k: ["/recorder", ns+"uav_ctrl_node"]
+                                   for k in (topic, "/"+name+terminal)}, ns)
             for subs in ({}, {topic: ["/recorder"]}, {topic: ["/other/uav_ctrl_node"]},
                          {topic: [ns+"uav_ctrl_node"], local: ["/uav_ctrl_node"]}):
                 with self.subTest(name=name, subs=subs), self.assertRaises(ValueError):

@@ -5,7 +5,7 @@ drop:
 landing:
   pad_z_m: 0.0                # 起点板面 map Z（米）。未单独设置 target 时，两处共用此值
   # target_pad_z_m: -0.43     # 投放板面绝对 map Z。例：起点 -0.18 m，投放平台低 0.25 m
-  handoff_height_m: 0.40      # 相对锁定板面高度，接近此值并稳定后移交飞控
+  handoff_height_m: 0.40      # 相对板面高度，稳定后进入底座 OFFBOARD 末段缓降
   max_radius_m: 0.70          # 以 target 预期板心或起点为圆心的校位半径
   max_plane_error_m: 0.22     # 视觉反算板面与配置高度的最大差
   max_age_s: 0.35             # 粗调和精定位都只接收新图像
@@ -25,7 +25,7 @@ landing:
   max_pose_step_m: 0.10       # 从粗调到移交，每两条相邻定位之间的上限
   max_yaw_step_deg: 12.0
 
-  # 粗调开始后只发 cmd_pose_ref。水平、垂直、航向限速针对参考点。
+  # 粗调到末段前发 cmd_pose_ref，末段改发 cmd_touchdown。水平、垂直、航向限速针对参考点。
   tracking_timeout_s: 45      # 包含锁点后等候另一架、校位和降高
   align_yaw: true             # 首次下降前将机头对准印刷图案上方
   yaw_offset_deg: 0.0         # 相对图案上方的附加偏航，逆时针为正
@@ -35,7 +35,7 @@ landing:
   descent_mps: 0.14
   align_m: 0.080              # 开始、恢复下降的水平误差上限
   pause_m: 0.110              # 超出后用实测高度刹停，再校正 XY
-  handoff_xy_m: 0.070         # LAND 移交前的水平误差上限
-  track_max_speed_mps: 0.12   # 进入下降或 LAND 前的实测三维速度上限
+  handoff_xy_m: 0.070         # 进入末段前的水平误差上限
+  track_max_speed_mps: 0.12   # 进入下降或末段前的实测三维速度上限
   stable_poses: 5             # 需满足独立位姿数和连续时长
   stable_s: 0.35

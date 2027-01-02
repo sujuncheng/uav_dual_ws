@@ -3,8 +3,8 @@ import math
 import time
 
 import rospy
-from precision_mission.link import StopMission, now, rpc
-from precision_mission.mission import PrecisionFlight
+from precision_mission.link import StopMission, now
+from precision_mission.mission import PrecisionFlight, wait_tick
 from .aircraft import DeliveryFix, samples_after_lock
 from .plan import target_ground_z
 
@@ -18,6 +18,8 @@ class RoundTrip(PrecisionFlight):
         self.pad = None
         self.landed = False
         self.land_time = 0.
+        self.touchdown_goal = None
+        self.touchdown_seen = False
         self.locked_at = None
         self.transit_ready = False
         self.next_arrival_report = 0.
@@ -64,25 +66,32 @@ class RoundTrip(PrecisionFlight):
     def land_request(self, guide, *, target=False):
         io = self.link
 
-        def valid():
+        while True:
             self.sync.guard()
             self.check_deadline()
             pose, speed = io.check(("POSE_REF",))
-            return (io.ref_owned and io.navigation_fresh() and io.last_reference and
-                    time.monotonic()-io.last_reference[1] < .12 and guide.handoff_valid(pose, speed))
-
-        def dispatched():
-            self.land_time = now()
-            self.locked_at = None
-            self.requested_land = True
-
-        # A slow ROS lookup must not starve the final POSE_REF stream.
-        rpc("land", allowed=valid, maintain=lambda: self.tracking_step(guide),
-            pending=self.sync.guard, on_dispatch=dispatched)
+            if not (io.ref_owned and io.last_reference and time.monotonic()-io.last_reference[1] < .12):
+                raise StopMission("Lost settled position before OFFBOARD touchdown")
+            if io.navigation_fresh() and guide.handoff_valid(pose, speed):
+                break
+            # A drift between SETTLE and dispatch must re-settle with a live POSE_REF.
+            wait_tick(self.approach_deadline, "Unstable OFFBOARD touchdown entry")
+            self.track(guide)
+        rest_z = io.delivery_fix.ground_z_m if target else 0.
+        self.touchdown_goal = (*guide.aim_xy, rest_z)
+        io.check_position(self.touchdown_goal)
+        if not .02 < pose.xyz[2] - rest_z <= .70:
+            raise StopMission("Unexpected touchdown entry height: z=%.3f rest_z=%.3f" %
+                              (pose.xyz[2], rest_z))
+        self.land_time = now()
+        self.locked_at = None
+        self.touchdown_seen = False
+        self.requested_land = True
         io.end_approach()
         io.goal = None
         io.enable.publish(False)
         io.phase("LAND_TARGET" if target else "LAND_HOME")
+        io.send_touchdown(self.touchdown_goal)
 
     def touchdown(self, target):
         io = self.link
@@ -95,9 +104,19 @@ class RoundTrip(PrecisionFlight):
             raise StopMission("Missing landing confirmation: ctrl=%s armed=%s %s lock=%s "
                               "z=%.4fm speed=%.4fm/s" %
                               (io.state, fcu.armed, detail, self.locked_at, pose.xyz[2], speed))
-        if io.state != "LANDED":
-            if self.locked_at is not None or io.state not in ("POSE_REF", "LANDING"):
-                raise StopMission("Unconfirmed touchdown: " + str(io.state))
+        state = io.state
+        if state != "LANDED":
+            entering = state == "POSE_REF" and not self.touchdown_seen and now()-self.land_time < .4
+            if self.locked_at is not None or not (entering or state == "TOUCHDOWN"):
+                raise StopMission("Unconfirmed touchdown: " + str(state))
+            if state == "TOUCHDOWN":
+                self.touchdown_seen = True
+            if fcu.armed:
+                if fcu.mode != "OFFBOARD":
+                    raise StopMission("OFFBOARD authority lost during touchdown: " + fcu.mode)
+                # The base checks the landing detector and owns the sole disarm request.
+                # Stopping this stream revokes the descent on either pilot's abort.
+                io.send_touchdown(self.touchdown_goal)
             return False
 
         ext = io.get("extended", 1.3)
@@ -146,6 +165,13 @@ class RoundTrip(PrecisionFlight):
                           *io.delivery_fix.pad_xy, *guide.aim_xy, guide.yaw_goal)
         else:
             self.pad = guide.target.copy()
+
+        # Reject an implausible visual depth before starting either descent.
+        rest_z = io.delivery_fix.ground_z_m if target else 0.
+        entry_z = guide.target[2] + self.landing["handoff_height_m"]
+        if not .02 < entry_z - rest_z <= .70:
+            raise StopMission("OFFBOARD entry inconsistent with surveyed platform: z=%.3f rest_z=%.3f" %
+                              (entry_z, rest_z))
 
         # Keep this acquisition's hold alive until both pilots have a fresh lock.
         self.sync.wait(stage, lambda: self.hold_for_peer(guide))
